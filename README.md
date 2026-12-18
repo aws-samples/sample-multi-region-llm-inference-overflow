@@ -1,61 +1,108 @@
 # Capacity-aware multi-Region overflow for LLM inference on Amazon SageMaker AI, Amazon SageMaker HyperPod and Amazon EKS
 
+When a GPU instance family runs short in an AWS Region, LLM inference in that Region cannot scale
+out. Requests queue, then fail, while other Regions may still have capacity. This sample adds
+**capacity-aware overflow across Regions**: a small controller notices that the home Region cannot
+add capacity, starts or creates capacity in another Region, and tells a router in your application
+to send part of the traffic there until home recovers. The model can run on **Amazon SageMaker AI
+real-time endpoints**, **Amazon SageMaker HyperPod** clusters or **Amazon Elastic Kubernetes
+Service (Amazon EKS)** clusters, and one workload can mix them.
+
 > This is sample code, for non-production usage. You should work with your security and legal
 > teams to meet your organizational security, regulatory and compliance requirements before
 > deployment.
 
-The controller, the router and the CDK stack were tested in a sandbox account against real
-endpoints in six Regions in November 2026. See `docs/test-report.md` for timings and the issues the
-tests found.
+## The problem
 
-**Models on Amazon Elastic Kubernetes Service (Amazon EKS) or Amazon SageMaker HyperPod** work with the same controller and routers: an endpoint
-of `kind = "eks"` is a vLLM Deployment on a cluster in that Region, reached over HTTPS (Amazon VPC Lattice
-with AWS Identity and Access Management (IAM), an Application Load Balancer (ALB) with mutual TLS (mTLS),
-or Amazon API Gateway). A Region's copies can be split between Spot and
-On-Demand (`spot_fraction`, with a fallback to On-Demand when Spot does not come) and placed on
-reserved capacity first (an Amazon EC2 capacity reservation for EKS, an ML capacity reservation for a
-SageMaker endpoint). See [docs/eks.md](docs/eks.md).
+- **Scaling stays in one Region.** Autoscaling, SageMaker AI
+  [Instance Pools](https://docs.aws.amazon.com/sagemaker/latest/dg/realtime-endpoints-heterogeneous.html)
+  and Karpenter NodePools fall back across instance types, but only inside the Region. When the
+  Region has no instance of any acceptable type, scale-out stalls.
+- **Standing capacity everywhere is expensive.** A capacity reservation or a warm standby in each
+  Region runs, and is billed, all the time.
+- **Managed cross-Region routing moves requests, not capacity.** SageMaker AI cross-Region inference
+  routing and the SageMaker HyperPod Global Inference Gateway send requests to destinations that
+  already serve. Neither creates capacity, and a real-time standby at zero instances is not a
+  candidate until something starts it.
 
-**With the SageMaker Inference Router:** the managed router (GA November 2026) moves traffic based on
-the destinations' health; this sample moves traffic and adds capacity before home fails. What each
-covers, and how to use them together: [docs/inference-router.md](docs/inference-router.md).
+This sample covers that gap. Standbys in other Regions can sit at zero, or not exist at all, and are
+started or created only while home is short of capacity.
 
-**Latency:** the router adds no network hop and no measurable time over a plain `invoke_endpoint`
-([docs/latency.md](docs/latency.md)).
+## What it does
 
-**On one page:** [docs/cheatsheet.md](docs/cheatsheet.md): parts, commands, every config key and
-deploy option with defaults, router options and measured numbers.
+The controller (AWS Lambda, run every minute) watches each workload and:
 
-Amazon SageMaker AI real-time endpoints scale within one Region. When a GPU instance family is
-short in that Region, scale-out fails, even with
-[Instance Pools](https://docs.aws.amazon.com/sagemaker/latest/dg/realtime-endpoints-heterogeneous.html)
-falling back across instance types. This sample adds a small controller that:
+1. **detects** that the home Region cannot add capacity: scale-out stalled, a failed scaling
+   activity or pending pod for insufficient capacity, a quota limit, home unhealthy or down,
+   saturation of the model servers, or an optional Amazon CloudWatch metric over a threshold;
+2. **hunts** for capacity in several other Regions at once, by pre-warming a cold standby or
+   creating one on demand, and keeps the first one that serves;
+3. **publishes routing weights** in an Amazon DynamoDB global table, which send a share of traffic
+   to that Region (by fixed steps, or following demand against capacity);
+4. optionally **grows** its overflow standbys and **adds more overflow Regions** while demand is
+   above what home and overflow can serve, then removes them newest first;
+5. **drains and releases** the overflow capacity once home is healthy again.
 
-1. **detects** that the home Region cannot add capacity (scale-out stalled, a failed scaling
-   activity for insufficient capacity, or an optional Amazon CloudWatch metric over a threshold),
-2. **hunts** for capacity in several fallback Regions at once, either by pre-warming a cold
-   endpoint or by creating an endpoint on demand, and keeps the first one that serves,
-3. **publishes routing weights** that send a share of traffic to that Region (by fixed steps, or
-   following demand against capacity with the saturation signal),
-4. optionally **grows** its own overflow endpoints and **adds more overflow Regions** while demand
-   is above what home and overflow can serve, then removes them newest first, and
-5. **drains and releases** the overflow capacity once the home Region is healthy again.
+A **router library** (Python, TypeScript, Java) runs inside your application. It reads the weights,
+sends each request to a Region, retries overloaded requests once in another Region, and moves
+traffic away from a Region that fails. It adds no network hop
+([docs/latency.md](docs/latency.md)). One controller handles any number of independent workloads,
+each with its own Regions and settings. Each workload lists the Regions its requests may go to, and
+the controller refuses a config that names any other. A read-only **operations dashboard** shows what it sees
+and decides ([docs/ui.md](docs/ui.md)).
 
-It handles any number of independent workloads, each with its own Regions and settings. A
-read-only **operations dashboard** shows what the controller sees and decides, locally or hosted
-behind Amazon Cognito sign-in ([docs/ui.md](docs/ui.md)).
-
-> **Your application needs a code change.** Traffic only overflows for callers that invoke the
-> model through the router library (`xr_overflow.router`), which runs inside your application's
-> process. Code that calls `sagemaker-runtime.invoke_endpoint` directly keeps sending everything to
-> home. This sample does not include or deploy your application. The change, a before-and-after
-> example, IAM, networking and a rollout plan are in
+> **Your application needs a code change.** Traffic only overflows for callers that send requests
+> through the router library. Code that calls `sagemaker-runtime.invoke_endpoint`, or an EKS URL,
+> directly keeps sending everything to home. This sample does not include or deploy your
+> application. The change, a before-and-after example, IAM, networking and a rollout plan are in
 > **[docs/migrating.md](docs/migrating.md)**.
+
+## Three platforms, one controller
+
+The controller makes the same decisions on every platform; only how it observes and changes
+capacity differs.
+
+| | SageMaker AI real-time endpoint | SageMaker HyperPod (EKS orchestration) | Amazon EKS |
+|---|---|---|---|
+| A copy of the model | an instance, or an inference-component copy | a ready replica of the model's `InferenceEndpointConfig` | a ready replica of a Deployment |
+| Warm standby (already running) | `min >= 1` | replicas `>= 1` | replicas `>= 1` |
+| Cold standby (no running instance) | inference component at 0 copies; pre-warm raises its minimum to 1 | model at 0 replicas; with `hyperpod_instance_group`, the instance group goes 0 → 1 node first | Deployment at 0 replicas; the NodePool adds the node |
+| On-demand standby (nothing exists) | endpoint created from `[workloads.blueprint]`, deleted on release | not used: keep a cold standby | Deployment applied from `[workloads.eks_blueprint]` on an existing cluster |
+| "Cannot add capacity" | `Desired > Current`; failed scaling activity for insufficient capacity | pod Pending; HyperPod provisioning error for capacity | pod Pending; Karpenter `InsufficientCapacityError` event |
+| Spot and reservations | ML capacity reservation for on-demand endpoints (`ml_reservation_arn`) | `spot_fraction` across a Spot and an On-Demand instance group, with fallback to On-Demand; reserved capacity through the instance group (training plan or SageMaker reservation) | `spot_fraction` with fallback to On-Demand; EC2 capacity reservations and Capacity Blocks through the NodeClass |
+| How the router calls it | `InvokeEndpoint` (and the streaming variant), IAM | HTTPS to the cluster's entry point (VPC Lattice with IAM, ALB with mTLS, or API Gateway) | same as HyperPod |
+| Details | this README | [docs/eks.md](docs/eks.md) | [docs/eks.md](docs/eks.md) |
+
+**With the managed routing services.** You can keep this sample's controller for capacity and send
+requests through SageMaker AI cross-Region inference routing or the HyperPod Global Inference Gateway
+instead of the sample's router; the controller's pre-warm is then what makes a standby eligible
+([docs/inference-router.md](docs/inference-router.md), [docs/eks.md](docs/eks.md)). When the managed
+router's features fit your workload, start with it.
+
+**Tested** in sandbox accounts against real endpoints and clusters, in 31 rounds: timings, the
+issues found and the fixes are in [docs/test-report.md](docs/test-report.md).
+
+## Documentation
+
+| Page | What it covers |
+|---|---|
+| [docs/cheatsheet.md](docs/cheatsheet.md) | everything on one page: parts, commands, config keys with defaults, deploy options, measured numbers |
+| [docs/migrating.md](docs/migrating.md) | moving your application to the router |
+| [docs/eks.md](docs/eks.md) | Amazon EKS and SageMaker HyperPod: configuration, cluster access, entry points, Spot and reservations, cold-start timings |
+| [docs/inference-router.md](docs/inference-router.md) | this sample and SageMaker AI cross-Region inference routing |
+| [docs/ui.md](docs/ui.md) | the operations dashboard |
+| [docs/path-to-production.md](docs/path-to-production.md) | a production layout: dedicated account, scoped permissions, stages |
+| [docs/security.md](docs/security.md), [docs/threat-model.md](docs/threat-model.md) | what runs where, permissions, exposure, threats and mitigations |
+| [docs/latency.md](docs/latency.md), [docs/test-report.md](docs/test-report.md) | measurements |
 
 ## Get started: set up, test, then go to production
 
 Do these in order. Steps 1–4 change nothing in your account. Run steps 5 and 6 in a
-non-production account first.
+non-production account first. The steps are the same on every platform, with two differences for
+Amazon EKS and SageMaker HyperPod: write the config from `config.eks.example.toml` instead of
+running onboarding (step 2), and grant the controller access to each cluster
+(`python -m xr_overflow.eks_access grant`). `capacity` (step 5b) is SageMaker-only for now; check,
+plan and drill work on all three ([docs/eks.md](docs/eks.md#tooling)).
 
 | Step | Command | What it does | Changes your account? |
 |---|---|---|---|
@@ -63,12 +110,12 @@ non-production account first.
 | 2. Configure | `PYTHONPATH=src python -m xr_overflow.onboard` | Asks every question and writes `config.toml`: home endpoint, allowed Regions (residency), fallback kind per Region, blueprint, spill signals, timings. With credentials it reads your home endpoint to propose the image, model location, role, instance types and concurrency limit. | no (read-only) |
 | 3. Check | `scripts/check.sh config.toml` | Unit tests, CDK synth tests, config load, account checks (quotas, images, model files, role, and with a blueprint VPC: subnets, security groups, S3 path, role permissions), then **plan**: what the controller would decide right now, from the config and the live endpoints (without the stored state) | no AWS changes, but not offline: it runs `npm install` and `mvn test` (which download packages) when npm or Maven is installed |
 | 4. Explain | `PYTHONPATH=src python -m xr_overflow.plan config.toml` | Re-run at any time: per Region what the controller sees, and what it would do | no (read-only) |
-| 5. Rehearse a fallback | `PYTHONPATH=src python -m xr_overflow.drill config.toml --workload W --region R` | Brings up one fallback with the controller's own code, waits until it serves, sends one request, prints the time to serve, then removes it. Proves image, model, quotas, role and request format in that Region. Disable the controller's EventBridge rule first: a live controller deletes an on-demand endpoint it is not using. | **yes**: launches an instance (usually GPU) for some minutes |
+| 5. Rehearse a fallback | `PYTHONPATH=src python -m xr_overflow.drill config.toml --workload W --region R` | Brings up one standby with the controller's own code, waits until it serves, sends one request, prints the time to serve, then removes it. Proves image, model, quotas, role and request format in that Region. Disable the controller's EventBridge rule first: a live controller deletes an on-demand standby it is not using. | **yes**: launches an instance or node (usually GPU) for some minutes |
 | 5b. Measure capacity (optional) | `PYTHONPATH=src python -m xr_overflow.capacity --region R --endpoint E [--inference-component C] --body request.json` | Only with `[workloads.saturation]`, and only if you have not measured it already. Ramps concurrent requests against **a test endpoint** with your model, container settings and instance type, and reports `per_copy_capacity`: the most concurrent requests one copy serves before latency rises. Onboarding (step 2) can run it for you, or just asks for the numbers you already have. See [Measuring per_copy_capacity](#measuring-per_copy_capacity). | **sends load** to the endpoint you name (about 10–15 min) |
 | 6. Deploy in dry run | `cd infra && cdk deploy -c replica_regions=<router Regions>` | Controller runs every minute but only logs capacity changes (read-only role). Watch the `XrOverflow` metrics and `plan` output for a few days, including a busy period. | yes: Lambda, table, schedule |
-| 6b. Move your application to the router | code change in your application ([docs/migrating.md](docs/migrating.md)) | Replace `invoke_endpoint` with `Router.invoke`, one service at a time. In dry run the routing item says 100% home, so nothing changes yet; check that `res.region` is home. | your application only |
-| 6c. Callers without internet access (if any) | `cd infra && cdk deploy -c caller_network=true 'XrOverflowNet-<id>-*'` or `XrOverflowEgress-<id>`, then `python -m xr_overflow.netcheck` from inside that VPC | Per Region, an interface endpoint on your Transit Gateway (`mode = "private"`), or a firewall allow list for your NAT gateway (`mode = "nat"`). Optional: `-c caller_eks=<id>` adds a private EKS test caller that runs the check as a pod. See [Callers in a VPC without internet access](#callers-in-a-vpc-without-internet-access). | yes: VPCs and endpoints, or one firewall rule group; the test caller adds a cluster and a node |
-| 7. Go live | `cd infra && cdk deploy -c dry_run=false` | The controller may now pre-warm, create and delete fallbacks | yes |
+| 6b. Move your application to the router | code change in your application ([docs/migrating.md](docs/migrating.md)) | Replace `invoke_endpoint` (or the call to the cluster URL) with `Router.invoke`, one service at a time. In dry run the routing item says 100% home, so nothing changes yet; check that `res.region` is home. | your application only |
+| 6c. Callers without internet access (if any) | `cd infra && cdk deploy -c caller_network=true 'XrOverflowNet-<id>-*'` or `XrOverflowEgress-<id>`, then `python -m xr_overflow.netcheck` from inside that VPC | For SageMaker endpoints, per Region, an interface endpoint on your Transit Gateway (`mode = "private"`), or a firewall allow list for your NAT gateway (`mode = "nat"`). Optional: `-c caller_eks=<id>` adds a private EKS test caller that runs the check as a pod. See [Callers in a VPC without internet access](#callers-in-a-vpc-without-internet-access). | yes: VPCs and endpoints, or one firewall rule group; the test caller adds a cluster and a node |
+| 7. Go live | `cd infra && cdk deploy -c dry_run=false` | The controller may now pre-warm, create and delete standbys | yes |
 | Operate | `PYTHONPATH=src python -m xr_overflow.ui config.toml --table-region R` | Read-only dashboard on http://127.0.0.1:8765: phase, weights, utilization, every Region's endpoint, what the controller would do now, its metrics and recent decisions. See [docs/ui.md](docs/ui.md). Add `-c dashboard=true` to the deploy to host it behind CloudFront and Amazon Cognito sign-in (admin-created users, an operators group, MFA required by default: `-c dashboard_mfa=optional` or `off` to relax). | no (read-only) |
 
 **Before step 7 in production:**
@@ -76,9 +123,7 @@ non-production account first.
 - **Placement:** run the controller in a Region other than the home Region (see [High availability](#high-availability-of-the-controller)).
 - **Account isolation:** without `-c scoped_scaling=true`, the live role can register scalable targets and scaling policies of any Application Auto Scaling target in the configured Regions, not only SageMaker ones (see `docs/security.md`). Keep unrelated SageMaker workloads in other accounts.
 - **Callers:** every caller of the workload must use the router before you go live ([docs/migrating.md](docs/migrating.md)). A caller left on the plain SDK keeps loading home during a spill. The router reads the table replica in its own Region.
-- **Game day:** in the non-production account, force a stall (for example, cap the home's managed instance scaling at its current count and ask for one more copy) and watch a full spill and close.
-
-`docs/test-report.md` has the timings measured in our tests.
+- **Game day:** in the non-production account, force a stall (for example, cap the home's managed instance scaling, or its NodePool, at its current count and ask for one more copy) and watch a full spill and close.
 
 For a production layout (a dedicated inference account, tag-scoped permissions, guardrails, and the stages from sandbox to live), see [docs/path-to-production.md](docs/path-to-production.md).
 
@@ -89,10 +134,13 @@ Diagrams: [architecture](docs/architecture-1-architecture.png), [state machine](
 ```
 EventBridge rate(1 minute)
         |
-  Lambda controller  ── reads ──> DescribeEndpoint / DescribeInferenceComponent / ListTags
-        |                         DescribeScalingActivities, GetMetricData (optional trigger)
-        |── adjusts ──> RegisterScalableTarget MinCapacity 0 <-> 1    (cold fallbacks)
-        |── creates/deletes ──> CreateEndpoint / DeleteEndpoint        (on-demand fallbacks)
+  Lambda controller  ── reads ──> SageMaker AI: DescribeEndpoint / DescribeInferenceComponent,
+        |                         DescribeScalingActivities; EKS and HyperPod: Deployments, pods,
+        |                         events, NodeClaims, ListClusterEvents; CloudWatch GetMetricData
+        |── adjusts ──> cold standbys 0 <-> 1: RegisterScalableTarget MinCapacity (SageMaker AI),
+        |               Deployment scale and instance group count (EKS, HyperPod)
+        |── creates/deletes ──> on-demand standbys: CreateEndpoint / DeleteEndpoint (SageMaker AI),
+        |                       apply / delete the blueprint Deployment (EKS)
         └── writes ───> DynamoDB item per workload: phase, reason, weights{region: share}
                                    |
                      Router (client library in each caller) reads weights,
@@ -101,25 +149,28 @@ EventBridge rate(1 minute)
 Dashboard (optional, read-only): the same item, the endpoints, the controller's metrics and logs
 ```
 
-Fallback kinds, set per endpoint entry:
+A **standby** is the model in another Region that can take overflow. The config, metrics and code
+call it a *fallback* (for example `no_fallback_candidates`); this README uses both for the same thing.
+
+Standby kinds, set per endpoint entry (per platform in [Three platforms, one controller](#three-platforms-one-controller)):
 
 | Kind | Config | Idle cost | Hunt does | Release does |
 |---|---|---|---|---|
-| warm | `min >= 1` | one running instance | nothing, it already serves; joins a spill at once, also as an extra Region | nothing |
-| cold | inference component, `min = 0` | none (0 instances) | min copies 0 → 1 | min and copies back to 0 |
-| on-demand | `on_demand = true` | none (nothing exists) | `CreateEndpoint` from the workload's `blueprint` | `DeleteEndpoint` |
+| warm | `min >= 1` | one running instance or node | nothing, it already serves; joins a spill at once, also as an extra Region | nothing |
+| cold | `min = 0` (SageMaker AI: needs an inference component) | none | 0 → 1 copy, and the node under it on HyperPod | back to 0 |
+| on-demand | `on_demand = true` | none (nothing exists) | creates the endpoint (SageMaker AI) or Deployment (EKS) from the blueprint | deletes it |
 
 Per workload, the controller runs this state machine (`src/xr_overflow/controller.py`):
 
 | Phase | Enters when | Does |
 |---|---|---|
 | `CLOSED` | start / spill closed | 100% to home |
-| `HUNTING` | home is serving and `Desired > Current` or the trigger metric is past its threshold for `stall_minutes`; a recent insufficient-capacity or quota failure (at once); home unhealthy (at once); or home down for `down_minutes` | pre-warms or creates `hunt_parallelism` fallbacks; drops a Region at once if its create fails, and tries the next batch after `hunt_timeout_minutes` |
-| `SPILLING` | a fallback serves (a warm one immediately, or the first hunted one) | releases the other hunted Regions; overflow share steps through `ramp` while home stays stalled, is **100%** while home is down, and all but `probe_share` while home is unhealthy; with saturation, also grows overflow endpoints and adds Regions up to `max_overflow_regions` |
+| `HUNTING` | home is serving and cannot add capacity (`Desired > Current` on SageMaker AI, a pod Pending on EKS and HyperPod) or the trigger metric is past its threshold for `stall_minutes`; a recent insufficient-capacity or quota failure (at once); home unhealthy (at once); or home down for `down_minutes` | pre-warms or creates `hunt_parallelism` standbys; drops a Region at once if its create fails, and tries the next batch after `hunt_timeout_minutes` |
+| `SPILLING` | a standby serves (a warm one immediately, or the first hunted one) | releases the other hunted Regions; overflow share steps through `ramp` while home stays stalled, is **100%** while home is down, and all but `probe_share` while home is unhealthy; with saturation, also grows overflow standbys and adds Regions up to `max_overflow_regions` |
 | `DRAINING` | home healthy for `clean_windows` polls and spill open ≥ `cooldown_minutes` | 100% back to home; overflow keeps its capacity for `drain_minutes`, then is released |
 
 **Home down.** A home that has served before counts as down when it has no running capacity
-(zero copies or instances, `Failed`, `OutOfService`, or deleted). A home still `Creating` does not
+(zero copies, instances or ready replicas, `Failed`, `OutOfService`, or deleted). A home still `Creating` does not
 count as down. A home whose endpoint cannot be described for `unobservable_minutes` (default 5) also counts
 as down, which covers a Region whose API is failing; set it to 0 to stop inferring "down" from a
 failed describe, at the price of a home outage going unanswered. Run the
@@ -157,14 +208,16 @@ Safety rules built in:
 
 - **Residency is enforced when the config loads.** Every endpoint Region must be in the workload's
   `allowed_regions`, otherwise the controller refuses to start.
-- **Version gate.** If `model_version` is set, a fallback receives traffic only when its endpoint or
-  inference component carries the tag `xr:model-version=<value>`.
-- **Warm endpoints are not scaled** (`min >= 1`). The controller only moves cold ones between 0 and 1.
-  Each endpoint's own autoscaling policy handles everything above that.
-- **Only its own endpoints are deleted.** Every on-demand endpoint gets the tag
-  `xr:managed-by=xr-overflow`. An existing endpoint with the on-demand name but without that tag is
-  not used, changed or deleted.
-- **Leftovers are collected.** An on-demand endpoint the controller created but is not using (for
+- **Version gate.** If `model_version` is set, a standby receives traffic only when its endpoint or
+  inference component carries the tag `xr:model-version=<value>` (on EKS and HyperPod, the label
+  `xr.aws/model-version`).
+- **Warm standbys are not scaled** (`min >= 1`). The controller only moves cold ones between 0 and 1.
+  Their own autoscaling (Application Auto Scaling, HPA or KEDA) handles everything above that.
+- **Only its own standbys are deleted.** Every on-demand endpoint gets the tag
+  `xr:managed-by=xr-overflow`, every on-demand Deployment the label `xr.aws/managed-by`. An existing
+  endpoint or Deployment with the on-demand name but without that mark is not used, changed or
+  deleted.
+- **Leftovers are collected.** An on-demand standby the controller created but is not using (for
   example after a crash) is deleted. A delete that fails because the endpoint is still `Creating` is
   retried every poll.
 - **Workloads are isolated.** Each workload runs in its own try/except and has its own error metric.
@@ -205,7 +258,8 @@ stack does not set them on the Lambda, so put values for the deployed controller
 | `max_overflow_regions` | 1 | overflow Regions one spill may use at once; above 1 needs `[workloads.saturation]` (ignored without it) |
 | `grow_timeout_minutes` | 20 | backstop: an overflow instance-count increase still not running after this long counts as failed |
 
-Endpoint entries (`[workloads.endpoints.<region>]`):
+Endpoint entries (`[workloads.endpoints.<region>]`). The keys below are for SageMaker AI endpoints;
+an EKS or HyperPod entry (`kind = "eks"`) has its own keys, listed in [docs/eks.md](docs/eks.md#configuration):
 
 | Key | Meaning |
 |---|---|
@@ -221,9 +275,10 @@ Endpoint entries (`[workloads.endpoints.<region>]`):
 Fallback preference follows the order of the endpoint tables after the home Region. A workload may mix
 kinds (a SageMaker home with an EKS standby, or the reverse).
 
-### Blueprint (needed for on-demand fallbacks)
+### Blueprint (needed for on-demand SageMaker AI endpoints)
 
-`[workloads.blueprint]` describes how to build an on-demand endpoint. `{region}` in `image` and
+`[workloads.blueprint]` describes how to build an on-demand SageMaker AI endpoint (on EKS,
+`[workloads.eks_blueprint]` names a Deployment manifest instead: [docs/eks.md](docs/eks.md#configuration)). `{region}` in `image` and
 `model_data` is replaced with the fallback's Region, because SageMaker needs the image and the model
 files in the same Region as the endpoint.
 
@@ -316,8 +371,9 @@ example the router metrics below.
 
 ### Saturation (optional, recommended for LLM serving)
 
-`[workloads.saturation]` compares total demand with the home's capacity, using SageMaker's
-10-second concurrency metric (`ConcurrentRequestsPerCopy` for inference components,
+`[workloads.saturation]` compares total demand with the home's capacity. On EKS and HyperPod it reads
+vLLM's running and waiting requests per ready replica ([docs/eks.md](docs/eks.md)); on SageMaker AI it
+uses SageMaker's 10-second concurrency metric (`ConcurrentRequestsPerCopy` for inference components,
 `ConcurrentRequestsPerModel` otherwise, Maximum per 10 s datapoint):
 
 ```
@@ -493,7 +549,9 @@ Make the table a global table replicated to every Region where a router runs.
 It runs inside your application's process; moving from a plain `invoke_endpoint` call is described
 step by step in [docs/migrating.md](docs/migrating.md). Ports with the same behaviour and test cases:
 [TypeScript](clients/typescript/README.md) (Node.js 20+, AWS SDK for JavaScript v3) and
-[Java](clients/java/README.md) (Java 17+, AWS SDK for Java 2.x).
+[Java](clients/java/README.md) (Java 17+, AWS SDK for Java 2.x). The same calls work for every platform:
+for a SageMaker AI Region the router calls `InvokeEndpoint`, for an EKS or HyperPod Region it POSTs to
+the Region's `url` with its `auth` ([docs/eks.md](docs/eks.md#entry-points-and-authentication)).
 
 ```python
 from xr_overflow.router import Router
@@ -577,9 +635,11 @@ For queue-aware spill with vLLM, bound the container's queue (for example
 `--max-num-queued-reqs`) so a saturated endpoint answers 503 quickly. The router then sends that
 request to another Region instead of waiting.
 
-The caller's IAM role needs `dynamodb:GetItem` on the table replica in its Region. It also needs
-`sagemaker:InvokeEndpoint` (and `sagemaker:InvokeEndpointWithResponseStream` if you stream) on the
-endpoint ARNs of every Region in the workload's `allowed_regions`.
+The caller's IAM role needs `dynamodb:GetItem` on the table replica in its Region. For SageMaker AI
+Regions it also needs `sagemaker:InvokeEndpoint` (and `sagemaker:InvokeEndpointWithResponseStream` if
+you stream) on the endpoint ARNs of every Region in the workload's `allowed_regions`; for EKS and
+HyperPod Regions, what the entry point asks for (for example `vpc-lattice-svcs:Invoke` with VPC
+Lattice).
 
 The in-flight counts and circuit state live in each process. With many router processes, set
 `max_in_flight` to roughly the endpoint's concurrency divided by the number of processes.
@@ -591,6 +651,9 @@ seconds (sent as value/count pairs, so p90 and p99 work), and `Requests`, `Shed`
 `stat = "p90"` on `RequestLatency`, or as `[workloads.health]` `source = "router"`. This is the latency your callers see, including the network, for any container.
 
 ## Callers in a VPC without internet access
+
+This section is about SageMaker AI Regions. EKS and HyperPod Regions are reached through their own
+entry points, private where your callers allow ([docs/eks.md](docs/eks.md#entry-points-and-authentication)).
 
 The router calls each Region's SageMaker Runtime API directly. A caller with an internet or NAT
 path reaches every Region. A caller in a VPC with no route to the internet, for example an EKS
@@ -823,6 +886,9 @@ Synth checks, no AWS access needed: `cd infra && python -m unittest test_stack t
 
 ## Deploy manually
 
+For SageMaker AI workloads only: the IAM JSON files below have no EKS or HyperPod statements, and
+the CDK stack generates those from the config.
+
 1. Create a DynamoDB table `xr-overflow-state` with partition key `workload_id` (String).
 2. Package `src/xr_overflow/` plus your `config.toml` and boto3 at the version pinned in
    `infra/requirements-lambda.txt` (`pip install --target`), and create a Python 3.14 Lambda
@@ -861,21 +927,23 @@ and the model files are in that Region (`{region}` in the blueprint).
 - **A second Region is a second chance at capacity, not an assurance of capacity.** Shortages of a GPU family are
   often correlated across Regions. For capacity that must be there at all times, use a capacity
   reservation in the home Region. Mixing instance families across Regions helps more than adding Regions.
-- **Cold and on-demand fallbacks take minutes.** In our tests an on-demand endpoint served 7 to 10
-  minutes after the hunt began when capacity was available. Waking a cold inference component was
-  not faster. Requests during that window still depend on the home Region. Keep one warm fallback
+- **Cold and on-demand standbys take minutes.** In our tests an on-demand SageMaker AI endpoint
+  served 7 to 10 minutes after the hunt began when capacity was available, and waking a cold
+  inference component was not faster. On EKS a pod on a new GPU node was Ready in about 2.5 to 7
+  minutes, depending on the image, the weights and a kernel cache ([docs/eks.md](docs/eks.md)).
+  Requests during that window still depend on the home Region. Keep one warm fallback
   (`min = 1`) if you cannot accept that, at the cost of an instance that runs all the time.
-- **No lazy image loading for endpoints.** The vLLM DLCs also come with a `-soci` tag (Seekable OCI,
+- **No lazy image loading for SageMaker AI endpoints.** The vLLM DLCs also come with a `-soci` tag (Seekable OCI,
   which starts a container before the whole image is pulled). `CreateModel` rejects it for
   endpoints: `Unsupported manifest media type application/vnd.oci.image.index.v1+json`. AWS
   documents SOCI for SageMaker Studio, [training jobs](https://docs.aws.amazon.com/sagemaker/latest/dg/train-soci-indexed-images.html)
   and [processing jobs](https://docs.aws.amazon.com/sagemaker/latest/dg/processing-job-soci-indexed-images.html),
   not for hosting. The 10 GB
   image pull stays in every cold and on-demand start (round 12 of the test report).
-- **An endpoint cannot start empty.** `CreateEndpointConfig` requires `InitialInstanceCount >= 1`
+- **A SageMaker AI endpoint cannot start empty.** `CreateEndpointConfig` requires `InitialInstanceCount >= 1`
   even with `MinInstanceCount = 0`, so creating a cold fallback needs capacity once.
-- **An abandoned create keeps running until it settles.** `DeleteEndpoint` is rejected while an
-  endpoint is `Creating`. If the hunt ends first, the endpoint is billed until it is `InService` or
+- **An abandoned SageMaker AI create keeps running until it settles.** `DeleteEndpoint` is rejected
+  while an endpoint is `Creating`. If the hunt ends first, the endpoint is billed until it is `InService` or
   `Failed` and the controller's retry deletes it.
 - **Closing can be premature without the saturation signal.** Once traffic spills, the home Region
   looks healthier. `cooldown_minutes` and `clean_windows` damp flapping. With
@@ -885,7 +953,8 @@ and the model files are in that Region (`{region}` in the blueprint).
   account's SageMaker quotas are the shared backstop: the controller cannot change them, and
   SageMaker refuses anything above them.
 - **`per_copy_capacity` must be right.** Utilization, the overflow share and growth all depend on it.
-  Measure it with `xr_overflow.capacity` for each model, container setting and instance type.
+  Measure it with `xr_overflow.capacity` for each model, container setting and instance type (on
+  EKS and HyperPod, with a load tool against one replica: [docs/eks.md](docs/eks.md#tooling)).
 - **Workloads do not coordinate.** Two workloads hunting the same instance type in the same Region
   compete for it.
 - **Polling, not events.** Application Auto Scaling has no push event for failed activities, so
@@ -897,7 +966,10 @@ and the model files are in that Region (`{region}` in the blueprint).
   The routers move the Region's share once its failure rate stands out (seconds, per process) and the
   controller follows with the weights (`[workloads.health]`, 1–3 minutes); a probe share keeps testing
   the Region, so a few percent of requests still reach it while it fails.
-- **Single account.** Endpoints must be in the controller's account.
+- **Accounts.** SageMaker AI endpoints must be in the controller's account. EKS and HyperPod
+  clusters can be in another account (`role_arn` on the endpoint entry).
+- **Clusters are not created on demand.** On EKS and HyperPod, on-demand means a Deployment on a
+  cluster that already exists ([docs/eks.md](docs/eks.md#limits)).
 
 ## Security
 
