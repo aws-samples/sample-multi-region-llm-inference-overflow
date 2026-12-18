@@ -1,0 +1,92 @@
+# Multi-Region overflow controller configuration.
+#
+# Precedence for every tunable (lowest to highest):
+#   built-in defaults < [defaults] below < XR_DEFAULT_<KEY> env vars < value set on a workload
+# Change [defaults] (or the env var) to retune every workload at once.
+
+[defaults]
+stall_minutes = 4          # home Desired > Current this long starts a hunt (HUNTING)
+hunt_parallelism = 2       # cold Regions pre-warmed at the same time
+hunt_timeout_minutes = 15  # give up on a hunting batch and try the next
+ramp = [0.2, 0.5]          # overflow share, one step per poll while home stays stalled
+cooldown_minutes = 15      # minimum time spill stays open
+clean_windows = 2          # consecutive healthy home polls before closing
+drain_minutes = 5          # overflow keeps capacity this long after its weight drops to 0
+ice_lookback_minutes = 5   # failed scaling activities younger than this count as capacity errors
+down_minutes = 2           # home that served before has no running capacity this long: spill 100%
+unobservable_minutes = 5   # home that cannot be described this long counts as down; 0 = never
+max_overflow_regions = 1   # overflow Regions one spill may use at once; above 1 needs [workloads.saturation]
+grow_timeout_minutes = 20  # an overflow instance-count increase not running after this long counts as failed
+
+# ---------------------------------------------------------------------------
+# US workload: home us-east-1, one warm fallback, one cold fallback.
+# Endpoint order after home = fallback preference.
+# `min` defaults to 0 with an inference_component and to 1 otherwise.
+[[workloads]]
+id = "chat-us"
+home = "us-east-1"
+allowed_regions = ["us-east-1", "us-east-2", "us-west-2"]  # residency boundary, enforced at load
+model_version = "chat-v7"                                  # endpoints must carry tag xr:model-version=chat-v7
+
+[workloads.endpoints.us-east-1]
+name = "chat-use1"
+variant = "AllTraffic"
+min = 1
+
+[workloads.endpoints.us-east-2]   # warm: min >= 1, never scaled by the controller
+name = "chat-use2"
+variant = "AllTraffic"
+min = 1
+
+[workloads.endpoints.us-west-2]   # cold: scale-to-zero needs an inference component
+name = "chat-usw2"
+inference_component = "chat-usw2-ic"
+min = 0
+
+# [workloads.health]              # optional: a home that is up but failing spills all traffic but probe_share
+# error_rate = 0.2                # Invocation5XXErrors / Invocations over `minutes`, with >= min_requests
+# minutes = 3
+# min_requests = 20
+# latency_seconds = 10            # optional: ModelLatency p50 above this is unhealthy too
+# probe_share = 0.05
+
+# ---------------------------------------------------------------------------
+# EU workload: EU-only Regions, all fallbacks cold, faster trigger.
+# Pick fallbacks that offer SageMaker hosting for your instance type: not every Region does.
+[[workloads]]
+id = "chat-eu"
+home = "eu-central-1"
+allowed_regions = ["eu-central-1", "eu-north-1", "eu-south-2"]
+stall_minutes = 3          # per-workload override
+hunt_parallelism = 2       # pre-warm both cold fallbacks at once
+
+[workloads.endpoints.eu-central-1]
+name = "chat-euc1"
+inference_component = "chat-euc1-ic"
+min = 1
+
+[workloads.endpoints.eu-north-1]
+name = "chat-eun1"
+inference_component = "chat-eun1-ic"
+min = 0
+
+[workloads.endpoints.eu-south-2]
+name = "chat-eus2"
+inference_component = "chat-eus2-ic"
+min = 0
+
+# Optional: callers in a VPC without internet access (for example an EKS cluster that only uses
+# interface endpoints). Deploy with: cd infra && cdk deploy -c caller_network=true 'XrOverflowNet-eks-*'
+# See README "Callers in a VPC without internet access".
+# [[caller_networks]]
+# id = "eks"
+# region = "eu-central-1"            # the callers' VPC
+# cidrs = ["10.40.0.0/16"]           # private ranges only
+# mode = "private"                   # or "nat": a Network Firewall allow list for your NAT gateway
+# regions = ["eu-north-1", "eu-south-2"]   # default: private, every workload Region except the callers' own;
+#                                          # nat, every workload Region
+# extra_domains = ["sts.eu-central-1.amazonaws.com"]   # nat only: more host names to allow
+#
+# [caller_networks.transit_gateways]   # private: your Transit Gateway in each other Region
+# eu-north-1 = "tgw-0123456789abcdef0"
+# eu-south-2 = "tgw-0123456789abcdef1"

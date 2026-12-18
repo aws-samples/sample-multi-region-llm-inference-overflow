@@ -1,0 +1,45 @@
+# An internal ALB for one model name, as the target of a VPC Lattice service (target type ALB): the Lattice
+# service is what callers in other accounts reach, with IAM authentication. Placeholders: {name} {port}
+apiVersion: eks.amazonaws.com/v1
+kind: IngressClassParams
+metadata:
+  name: alb-internal
+spec:
+  scheme: internal
+---
+apiVersion: networking.k8s.io/v1
+kind: IngressClass
+metadata:
+  name: alb-internal
+spec:
+  controller: eks.amazonaws.com/alb
+  parameters: {apiGroup: eks.amazonaws.com, kind: IngressClassParams, name: alb-internal}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {name}
+  namespace: llm
+spec:
+  selector: {app: {name}}
+  ports:
+    - {name: http, port: {port}, targetPort: http}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {name}-internal
+  namespace: llm
+  annotations:
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}]'
+    alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=300
+    alb.ingress.kubernetes.io/healthcheck-path: /health
+spec:
+  ingressClassName: alb-internal
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: {name}, port: {name: http}}}

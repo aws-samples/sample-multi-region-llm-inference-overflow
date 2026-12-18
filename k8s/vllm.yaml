@@ -1,0 +1,91 @@
+# Blueprint for an on-demand (or cold) vLLM Deployment the controller applies in an overflow Region.
+# Placeholders the controller fills: {name} {namespace} {region} {replicas} {workload} {model_version} {model}.
+# It also sets the labels xr.aws/managed-by, xr.aws/workload and xr.aws/model-version on every object
+# and on the pod template, and spec.replicas on the Deployment.
+#
+# {model} is what vLLM's --model gets: the Hugging Face id from [workloads.eks_blueprint] model, or, with
+# model_s3 = "s3://bucket-{region}/prefix/", the local directory (model_path, default /models) an init
+# container fills from S3 before vLLM starts (the controller adds the init container, the volume and the
+# mounts). The pod's service account (model-reader, see infra/eks/serving) must be allowed to read the bucket.
+#
+# Adjust: the image, the GPU request, the NodePool/instance-type selector and the bounded queue
+# (--max-num-queued-reqs makes vLLM answer 503 when full, which the router retries elsewhere).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: "{name}"
+  namespace: "{namespace}"
+spec:
+  replicas: {replicas}
+  selector:
+    matchLabels: {app: "{name}"}
+  strategy: {type: Recreate}      # a GPU node holds one pod; no surge
+  template:
+    metadata:
+      labels: {app: "{name}"}
+    spec:
+      enableServiceLinks: false   # a Service named like the app would inject VLLM_PORT=tcp://..., which vLLM rejects
+      serviceAccountName: model-reader   # EKS Pod Identity: reads the model bucket (infra/eks/serving, -c model_buckets=...)
+      securityContext:            # not root: vLLM needs no privileges, only writable cache directories (below)
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      terminationGracePeriodSeconds: 60
+      nodeSelector:
+        karpenter.sh/nodepool: gpu                  # the NodePool whose requirements list the instance types in order
+      tolerations:
+        - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}
+      containers:
+        - name: vllm
+          image: "vllm/vllm-openai:v0.34.0"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          env:                                        # caches (Hugging Face, vLLM, torch.compile, Triton, CUDA) under one writable home
+            - {name: HOME, value: /home/vllm}
+            - {name: HF_HOME, value: /home/vllm/.cache/huggingface}
+          args:
+            - "--model"
+            - "{model}"                               # from [workloads.eks_blueprint] model or model_s3
+            - "--served-model-name"
+            - "{workload}"
+            - "--max-num-seqs"
+            - "32"
+            - "--max-num-queued-reqs"                 # bounded queue: 503 when full (vLLM >= 0.28)
+            - "16"
+            - "--port"
+            - "8000"
+          ports:
+            - {name: http, containerPort: 8000}
+          resources:
+            limits: {nvidia.com/gpu: 1}
+            requests: {nvidia.com/gpu: 1, cpu: "2", memory: "12Gi"}       # fits an xlarge (4 vCPU) after the node's reserved share
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+            failureThreshold: 60                      # weights load for minutes before /health answers
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            initialDelaySeconds: 900
+            periodSeconds: 30
+          volumeMounts:
+            - {name: home, mountPath: /home/vllm}
+            - {name: tmp, mountPath: /tmp}
+            - {name: shm, mountPath: /dev/shm}
+      volumes:
+        - {name: home, emptyDir: {sizeLimit: 40Gi}}
+        - {name: tmp, emptyDir: {sizeLimit: 4Gi}}
+        - {name: shm, emptyDir: {medium: Memory, sizeLimit: 2Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: "{name}"
+  namespace: "{namespace}"
+spec:
+  selector: {app: "{name}"}
+  ports:
+    - {name: http, port: 8000, targetPort: http}

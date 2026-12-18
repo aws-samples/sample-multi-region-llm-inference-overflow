@@ -1,0 +1,126 @@
+# Kubernetes permissions for the overflow controller on one EKS cluster.
+#
+# Rendered and applied by `python -m xr_overflow.eks_access grant config.toml --role-arn <controller role>`
+# (which also creates the EKS access entry mapping the controller role to the group below), or apply by
+# hand after replacing {namespace}. One Role per namespace that holds a workload's Deployment.
+#
+# What the controller does and why each verb is here:
+#   deployments get/list/watch           observe desired vs ready replicas, labels (ownership, model version)
+#   deployments/scale patch              pre-warm a cold Deployment (0 -> 1), grow and shrink on-demand ones
+#   deployments, services, configmaps create/patch/delete   apply and remove the eks_blueprint manifest (on_demand Regions)
+#   pods, events get/list                pending pods and InsufficientCapacityError events (the capacity signal)
+#   nodes get                            instance type of the node a pod runs on (per-type capacity)
+#   nodeclaims get/list (cluster)        NodeClaim events live in the default namespace; the claim itself is read for context
+#   nodepools get/patch (cluster)        scale a static NodePool with the Deployment when `node_pool` is set
+#   inferenceendpointconfigs/scale patch HyperPod clusters: the model's replica count lives on the config object
+#   scaledobjects get/list/patch         HyperPod/KEDA: pause autoscaling at the pre-warmed count
+# The read-only group is what a dry-run controller gets.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: xr-overflow-cluster-read
+  labels: {xr.aws/managed-by: xr-overflow}
+rules:
+  - apiGroups: [""]
+    resources: ["nodes", "namespaces"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "list"]
+  - apiGroups: ["karpenter.sh"]
+    resources: ["nodeclaims", "nodepools"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: xr-overflow-nodepools
+  labels: {xr.aws/managed-by: xr-overflow}
+rules:
+  - apiGroups: ["karpenter.sh"]
+    resources: ["nodepools"]
+    verbs: ["patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: xr-overflow-cluster-read
+  labels: {xr.aws/managed-by: xr-overflow}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: xr-overflow-cluster-read}
+subjects:
+  - {kind: Group, name: xr-overflow-controller, apiGroup: rbac.authorization.k8s.io}
+  - {kind: Group, name: xr-overflow-readonly, apiGroup: rbac.authorization.k8s.io}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: xr-overflow-nodepools
+  labels: {xr.aws/managed-by: xr-overflow}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: xr-overflow-nodepools}
+subjects:
+  - {kind: Group, name: xr-overflow-controller, apiGroup: rbac.authorization.k8s.io}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: xr-overflow-read
+  namespace: "{namespace}"
+  labels: {xr.aws/managed-by: xr-overflow}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "deployments/scale"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods", "services", "events", "configmaps"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["inference.sagemaker.aws.amazon.com"]
+    resources: ["inferenceendpointconfigs", "inferenceendpointconfigs/scale", "jumpstartmodels", "jumpstartmodels/scale"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["keda.sh"]
+    resources: ["scaledobjects"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: xr-overflow-write
+  namespace: "{namespace}"
+  labels: {xr.aws/managed-by: xr-overflow}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale"]
+    verbs: ["patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["create", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["services", "configmaps"]
+    verbs: ["create", "patch", "delete"]
+  - apiGroups: ["inference.sagemaker.aws.amazon.com"]
+    resources: ["inferenceendpointconfigs/scale", "jumpstartmodels/scale"]
+    verbs: ["patch", "update"]
+  - apiGroups: ["keda.sh"]
+    resources: ["scaledobjects"]
+    verbs: ["patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: xr-overflow-read
+  namespace: "{namespace}"
+  labels: {xr.aws/managed-by: xr-overflow}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: xr-overflow-read}
+subjects:
+  - {kind: Group, name: xr-overflow-controller, apiGroup: rbac.authorization.k8s.io}
+  - {kind: Group, name: xr-overflow-readonly, apiGroup: rbac.authorization.k8s.io}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: xr-overflow-write
+  namespace: "{namespace}"
+  labels: {xr.aws/managed-by: xr-overflow}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: xr-overflow-write}
+subjects:
+  - {kind: Group, name: xr-overflow-controller, apiGroup: rbac.authorization.k8s.io}

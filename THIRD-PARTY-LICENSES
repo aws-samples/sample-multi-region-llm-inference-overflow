@@ -1,0 +1,28 @@
+This sample does not copy third-party source code into the repository. It depends on the packages
+below, which users install from their usual registries, and its manifests name container images that
+users pull themselves. Each is under its own license.
+
+Python (infra/requirements.txt, infra/requirements-lambda.txt; bundled into the controller and
+dashboard Lambda functions at deploy time)
+  boto3, botocore                          Apache License 2.0
+  PyYAML                                   MIT License
+  aws-cdk-lib, constructs (CDK app only)   Apache License 2.0
+
+TypeScript router (clients/typescript/package.json)
+  AWS SDK for JavaScript v3 (@aws-sdk/*), Smithy (@smithy/*)   Apache License 2.0
+  TypeScript, @types/node (build only)                          Apache License 2.0, MIT License
+
+Java router (clients/java/pom.xml)
+  AWS SDK for Java 2.x, with Netty and Apache HttpClient        Apache License 2.0
+  JUnit 5 (tests only)                                          Eclipse Public License 2.0
+
+Container images named in manifests and test stacks (not distributed with the sample)
+  vllm/vllm-openai (k8s/vllm.yaml)                              Apache License 2.0
+  public.ecr.aws/aws-cli/aws-cli (S3 weight copy)               Apache License 2.0
+  public.ecr.aws/docker/library/python:3.12-slim (test caller)  Python Software Foundation License,
+                                                                Debian packages under their own licenses
+  AWS Deep Learning Containers (SageMaker blueprint)            AWS Customer Agreement and the image's
+                                                                own notices
+
+Models are not distributed with the sample. The tests used Qwen2.5-7B-Instruct and
+Qwen2.5-1.5B-Instruct (Apache License 2.0) from Hugging Face; users choose and download their own.

@@ -1,0 +1,66 @@
+# Multi-Region overflow for a vLLM Deployment on EKS (one cluster per Region).
+# Same controller and routers as the SageMaker configuration; only the endpoints differ.
+# See docs/eks.md.
+
+[defaults]
+stall_minutes = 3           # a pod pending this long (no node for it) starts a hunt
+cooldown_minutes = 10
+clean_windows = 2
+drain_minutes = 5
+ice_lookback_minutes = 5    # InsufficientCapacityError events younger than this count as capacity errors
+max_overflow_regions = 2
+
+[[workloads]]
+id = "chat-eu"
+home = "eu-central-1"
+allowed_regions = ["eu-central-1", "eu-north-1", "eu-west-1"]
+model_version = "gemma-9b-v3"      # Deployments must carry the label xr.aws/model-version=gemma-9b-v3
+
+[workloads.saturation]
+per_copy_capacity = 24              # concurrent requests one replica serves at the latency you accept (measure it)
+prewarm_at = 0.7
+spill_at = 0.9
+close_at = 0.5
+
+# Home: the Deployment that serves today. The controller never scales it.
+[workloads.endpoints.eu-central-1]
+kind = "eks"
+cluster = "ai-euc1"
+namespace = "llm"
+deployment = "gemma-9b"
+url = "https://gemma-9b.llm.ai-euc1.lattice.example/v1/chat/completions"   # the Region's entry point (VPC Lattice service)
+auth = "sigv4:vpc-lattice-svcs"
+
+# Cold standby: the Deployment exists at 0 replicas; a pre-warm scales it to 1 and asks the static
+# NodePool "gpu-warm" for one node so the pod has somewhere to land.
+[workloads.endpoints.eu-north-1]
+kind = "eks"
+cluster = "ai-eun1"
+namespace = "llm"
+deployment = "gemma-9b"
+url = "https://gemma-9b.llm.ai-eun1.lattice.example/v1/chat/completions"
+auth = "sigv4:vpc-lattice-svcs"
+min = 0
+node_pool = "gpu-warm"
+# spot_fraction = 0.5               # half the copies on a Spot twin Deployment (see docs/eks.md, "Spot and reserved capacity")
+# spot_fallback_minutes = 4
+# spot_retry_minutes = 30           # one copy back to Spot every 30 min after a fallback (0 = stay On-Demand)
+# capacity_reservation = "cr-0123456789abcdef0"   # the ODCR the cluster's NodeClass selects (reported on the dashboard)
+
+# On-demand standby: nothing exists until a hunt applies k8s/vllm.yaml on the cluster; released by deleting it.
+[workloads.endpoints.eu-west-1]
+kind = "eks"
+cluster = "ai-euw1"
+namespace = "llm"
+deployment = "gemma-9b"
+url = "https://gemma-9b.llm.ai-euw1.lattice.example/v1/chat/completions"
+auth = "sigv4:vpc-lattice-svcs"
+on_demand = true
+# role_arn = "arn:aws:iam::444455556666:role/xr-overflow-cluster-access"   # cluster in another account
+
+[workloads.eks_blueprint]
+manifest = "k8s/vllm.yaml"          # {name} {namespace} {region} {replicas} {workload} {model_version} {model} are filled in
+max_replicas = 2
+startup_timeout_seconds = 900
+node_pool_replicas = 0              # static NodePool replicas to request while the on-demand Deployment runs
+model_s3 = "s3://my-models-{region}/gemma-9b/v7/"   # weights copied from S3 by an init container; or model = "google/gemma-2-9b-it"

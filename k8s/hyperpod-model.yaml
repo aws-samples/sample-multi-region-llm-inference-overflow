@@ -1,0 +1,59 @@
+# A model on a SageMaker HyperPod cluster (EKS orchestration) as the controller expects it: an
+# InferenceEndpointConfig whose Deployment the controller scales 0/1 (and whose instance group it raises
+# and lowers when hyperpod_instance_group is set). Reference, not a template the controller fills: apply it
+# once per standby cluster with your model, instance type and names.
+#
+# The two lines that matter for the controller:
+#   - spec.kubernetes.tolerations tolerates nvidia.com/gpu, which covers the sample's GPU taint (nvidia.com/gpu=model) that
+#     `python -m xr_overflow.eks_access prepare-hyperpod config.toml` puts on the GPU instance groups. Without
+#     the taint a node the controller adds is filled by the cluster's helper pods (KEDA, monitoring, the
+#     CloudWatch controllers) before the model pod arrives: HyperPod nodes hold 14 pods on one ENI (rounds 19
+#     and 24). Put the toleration here, not on the operator's Deployment: the operator re-renders the
+#     Deployment when it is scaled and drops a hand patch.
+#   - spec.endpointName is the SageMaker endpoint the routers call (url = https://runtime.sagemaker.<region>
+#     .amazonaws.com/endpoints/<endpointName>/invocations, auth = "sigv4:sagemaker").
+#
+# Pod security: the Inference operator renders the model's pod, and InferenceEndpointConfig v1 has no securityContext
+# for the worker container, so this file cannot make vLLM run as non-root. Check the Deployment the operator renders
+# (kubectl -n llm get deploy <modelName> -o yaml); if your policy requires non-root, enforce it on the namespace with
+# Pod Security Admission or a policy engine, and test that the operator's pods still start.
+apiVersion: inference.sagemaker.aws.amazon.com/v1
+kind: InferenceEndpointConfig
+metadata:
+  name: gemma-9b                 # = the endpoint's `deployment` in config.toml (the operator names its Deployment after it)
+  namespace: llm
+spec:
+  modelName: gemma-9b
+  endpointName: gemma-9b-eu-north-1
+  instanceType: ml.g6e.xlarge    # or instanceTypes: [ml.g6e.xlarge, ml.g6.xlarge] in order of preference
+  replicas: 0                    # the controller pre-warms to 1 by scaling the Deployment and this count
+  invocationEndpoint: v1/chat/completions
+  modelSourceConfig:
+    modelSourceType: s3
+    s3Storage:
+      bucketName: my-models-eu-north-1
+      region: eu-north-1
+    prefixModelPath: gemma-9b/v7/
+  kubernetes:
+    tolerations:
+      - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}   # covers the sample's taint (value model) too
+  loadBalancer:
+    healthCheckPath: /health
+    idleTimeoutSeconds: 300
+  metrics:                       # vLLM's gauges, scraped by the CloudWatch Observability add-on (the saturation signal)
+    enabled: true
+    modelMetrics:
+      path: /metrics
+      port: 8000
+  worker:
+    image: vllm/vllm-openai:v0.34.0
+    args: ["--model", "/opt/ml/model", "--served-model-name", "gemma-9b", "--max-num-seqs", "32",
+           "--max-num-queued-reqs", "16", "--port", "8000"]
+    modelInvocationPort: {containerPort: 8000, name: http}
+    modelVolumeMount: {name: model-weights, mountPath: /opt/ml/model}
+    resources:
+      limits: {nvidia.com/gpu: 1}
+      requests: {nvidia.com/gpu: 1, cpu: "2", memory: 10Gi}
+    probes:
+      startupProbe: {httpGet: {path: /health, port: 8000}, periodSeconds: 10, failureThreshold: 90}
+      readinessProbe: {httpGet: {path: /health, port: 8000}, periodSeconds: 10}

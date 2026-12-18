@@ -1,0 +1,38 @@
+{
+  "name": "xr-overflow-router",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Client-side router for the multi-Region overflow sample (TypeScript port of xr_overflow.router)",
+  "license": "MIT-0",
+  "type": "module",
+  "main": "dist/src/router.js",
+  "types": "dist/src/router.d.ts",
+  "scripts": {
+    "build": "tsc -p .",
+    "test": "tsc -p . && node --test dist/test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20.4"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "3.1171.0",
+    "@aws-sdk/client-sagemaker-runtime": "3.1171.0",
+    "@aws-sdk/credential-provider-node": "3.972.97",
+    "@aws-sdk/util-dynamodb": "3.996.9",
+    "@smithy/node-http-handler": "4.14.2",
+    "@smithy/signature-v4": "5.7.5",
+    "@smithy/types": "4.20.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "typescript": "5.9.3"
+  },
+  "peerDependencies": {
+    "@aws-sdk/client-cloudwatch": "^3.700.0"
+  },
+  "peerDependenciesMeta": {
+    "@aws-sdk/client-cloudwatch": {
+      "optional": true
+    }
+  }
+}

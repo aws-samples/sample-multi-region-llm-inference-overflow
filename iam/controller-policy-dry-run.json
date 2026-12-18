@@ -1,0 +1,106 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ObserveConfiguredEndpoints",
+      "Effect": "Allow",
+      "Action": [
+        "sagemaker:DescribeEndpoint",
+        "sagemaker:ListTags"
+      ],
+      "Resource": [
+        "arn:aws:sagemaker:us-east-1:ACCOUNT_ID:endpoint/chat-use1",
+        "arn:aws:sagemaker:us-east-2:ACCOUNT_ID:endpoint/chat-use2",
+        "arn:aws:sagemaker:us-west-2:ACCOUNT_ID:endpoint/chat-usw2",
+        "arn:aws:sagemaker:eu-central-1:ACCOUNT_ID:endpoint/chat-euc1",
+        "arn:aws:sagemaker:eu-north-1:ACCOUNT_ID:endpoint/chat-eun1",
+        "arn:aws:sagemaker:eu-south-2:ACCOUNT_ID:endpoint/chat-eus2",
+        "arn:aws:sagemaker:ON_DEMAND_REGION:ACCOUNT_ID:endpoint/ON_DEMAND_NAME"
+      ]
+    },
+    {
+      "Sid": "ObserveConfiguredInferenceComponents",
+      "Effect": "Allow",
+      "Action": [
+        "sagemaker:DescribeInferenceComponent",
+        "sagemaker:ListTags"
+      ],
+      "Resource": [
+        "arn:aws:sagemaker:us-west-2:ACCOUNT_ID:inference-component/chat-usw2-ic",
+        "arn:aws:sagemaker:eu-central-1:ACCOUNT_ID:inference-component/chat-euc1-ic",
+        "arn:aws:sagemaker:eu-north-1:ACCOUNT_ID:inference-component/chat-eun1-ic",
+        "arn:aws:sagemaker:eu-south-2:ACCOUNT_ID:inference-component/chat-eus2-ic"
+      ]
+    },
+    {
+      "Sid": "ReadScalingActivities",
+      "Effect": "Allow",
+      "Action": [
+        "application-autoscaling:DescribeScalingActivities",
+        "application-autoscaling:DescribeScalableTargets"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": [
+            "us-east-1",
+            "us-east-2",
+            "us-west-2",
+            "eu-central-1",
+            "eu-north-1",
+            "eu-south-2"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ReadTriggerAndSaturationMetrics",
+      "Effect": "Allow",
+      "Action": [
+        "cloudwatch:GetMetricData"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": [
+            "us-east-1",
+            "us-east-2",
+            "us-west-2",
+            "eu-central-1",
+            "eu-north-1",
+            "eu-south-2"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ReadSageMakerQuotas",
+      "Effect": "Allow",
+      "Action": [
+        "servicequotas:ListServiceQuotas"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": [
+            "us-east-1",
+            "us-east-2",
+            "us-west-2",
+            "eu-central-1",
+            "eu-north-1",
+            "eu-south-2"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "StateAndRoutingTable",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:GetItem",
+        "dynamodb:PutItem"
+      ],
+      "Resource": "arn:aws:dynamodb:CONTROLLER_REGION:ACCOUNT_ID:table/xr-overflow-state"
+    }
+  ]
+}

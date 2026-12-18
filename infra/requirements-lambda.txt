@@ -1,0 +1,7 @@
+# Bundled into the controller and dashboard Lambdas (python3.14, arm64). Pinned so the asset hash
+# changes only when this file does. Needs a botocore that knows ProductionVariant.InstancePools
+# (1.43+). Bump deliberately: run the tests, then update both lines together.
+boto3==1.44.14
+botocore==1.44.14
+# EKS blueprint manifests are YAML (pure-Python wheel; JSON manifests work without it).
+PyYAML==6.0.4

@@ -1,0 +1,56 @@
+# The fault-injection model server as the "model" (the controller's blueprint in the sandbox). Placeholders:
+# {name} {namespace} {region} {replicas} {workload} {model_version} (filled by the controller) and {account} {image_tag} {mode_json}
+# (filled by the sandbox tooling before the file is handed to the controller).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {name}-mode
+  namespace: {namespace}
+data:
+  mode.json: '{mode_json}'
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {name}
+  namespace: {namespace}
+  labels:
+    app: {name}
+    xr.aws/model-version: "{model_version}"
+spec:
+  replicas: {replicas}
+  selector:
+    matchLabels: {app: {name}}
+  template:
+    metadata:
+      labels: {app: {name}}
+    spec:
+      securityContext:            # not root: the test server needs no privileges
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: fi
+          image: {account}.dkr.ecr.{region}.amazonaws.com/xr-fi:{image_tag}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          env:
+            - {name: FI_MODE_FILE, value: /etc/fi/mode.json}
+            - {name: FI_NAME, value: {name}}
+            - {name: AWS_REGION, value: {region}}
+          ports:
+            - {name: http, containerPort: 8080}
+          volumeMounts:
+            - {name: mode, mountPath: /etc/fi}
+          resources:
+            requests: {cpu: "250m", memory: "256Mi"}
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 5
+      volumes:
+        - name: mode
+          configMap: {name: {name}-mode}

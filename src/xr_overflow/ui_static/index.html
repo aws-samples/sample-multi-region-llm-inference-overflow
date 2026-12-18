@@ -1,0 +1,37 @@
+<!doctype html>
+<!-- Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved. SPDX-License-Identifier: MIT-0 -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Multi-Region overflow: operations (read-only)</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Multi-Region overflow <span class="ro">read-only</span></h1>
+    <div class="status">
+      <label class="tz" title="Time zone for every time on this page (remembered in this browser)">Time zone
+        <select id="tz" aria-label="Time zone"></select></label>
+      <div class="refresh-group">
+        <div class="refresh-row">
+          <label><input type="checkbox" id="auto" checked> auto-refresh</label>
+          <button id="refresh" type="button" class="primary">Refresh</button>
+        </div>
+        <span id="updated" class="last-refresh" title="When the data on this page was read, in the selected time zone">loading ...</span>
+      </div>
+      <button id="theme" type="button" class="secondary" title="Color theme">Theme: auto</button>
+      <span id="user" hidden></span>
+      <button id="signout" type="button" class="secondary" hidden>Sign out</button>
+    </div>
+  </header>
+  <div id="errors" class="errors" hidden></div>
+  <main>
+    <div id="limits" class="limits" hidden></div>
+    <div id="workloads"></div>
+  </main>
+  <footer>Nothing on this page can change the system. It only reads.</footer>
+</body>
+</html>

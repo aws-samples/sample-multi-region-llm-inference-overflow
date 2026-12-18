@@ -1,0 +1,36 @@
+# GPU NodePool for EKS Auto Mode: the bundled `default` NodeClass picks the Bottlerocket GPU AMI (NVIDIA driver
+# and device plugin included, SOCI parallel pull on). Instance families in preference order are expressed as
+# allowed values; Auto Mode picks the cheapest available one and falls back across types and zones in seconds.
+# Placeholders: {families} (e.g. ["g6", "g6e"]) {limit_gpus} {capacity_types} {node_class}
+#   capacity_types: ["on-demand"], or ["reserved", "on-demand", "spot"] to let the controller's Spot twin
+#   Deployment (spot_fraction) and a capacity reservation (NodeClass gpu-reserved) land here too; Auto Mode
+#   always fills reserved first, then the cheapest of what the pod's own affinity allows.
+#   node_class: default, or gpu-reserved (gpu-nodeclass.yaml) when a capacity reservation is selected.
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: gpu
+spec:
+  template:
+    metadata:
+      labels: {xr.aws/pool: gpu}
+    spec:
+      nodeClassRef: {group: eks.amazonaws.com, kind: NodeClass, name: {node_class}}
+      taints:
+        - {key: nvidia.com/gpu, effect: NoSchedule}
+      requirements:
+        - {key: karpenter.sh/capacity-type, operator: In, values: {capacity_types}}
+        - {key: eks.amazonaws.com/instance-family, operator: In, values: {families}}
+        - {key: eks.amazonaws.com/instance-size, operator: In, values: ["xlarge", "2xlarge"]}
+      expireAfter: 336h
+  limits:
+    nvidia.com/gpu: {limit_gpus}
+  disruption:
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 2m
+    budgets:
+      # A NodePool edit (families, capacity types) marks running nodes Drifted and Karpenter would replace them
+      # one by one: minutes of image pull per copy (round 24). Never for drift; empty-node consolidation stays.
+      - nodes: "0"
+        reasons: [Drifted]
+      - nodes: "10%"

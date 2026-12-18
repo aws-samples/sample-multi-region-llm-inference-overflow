@@ -1,0 +1,95 @@
+{
+ "agents": [
+  {
+   "name": "cloudwatch-agent"
+  },
+  {
+   "name": "cloudwatch-agent-prometheus",
+   "mode": "deployment",
+   "replicas": 1,
+   "config": {
+    "agent": {
+     "region": "eu-west-1"
+    },
+    "logs": {
+     "metrics_collected": {
+      "prometheus": {
+       "log_group_name": "/aws/containerinsights/ai-euw1/prometheus",
+       "emf_processor": {
+        "metric_declaration_dedup": true,
+        "metric_namespace": "ContainerInsights/Prometheus",
+        "metric_declaration": [
+         {
+          "source_labels": [
+           "job"
+          ],
+          "label_matcher": "^llm$",
+          "dimensions": [
+           [
+            "ClusterName",
+            "Namespace",
+            "PodName"
+           ]
+          ],
+          "metric_selectors": [
+           "^vllm:num_requests_(running|waiting)$"
+          ]
+         }
+        ]
+       }
+      }
+     },
+     "force_flush_interval": 5
+    }
+   },
+   "prometheus": {
+    "config": {
+     "global": {
+      "scrape_interval": "15s",
+      "scrape_timeout": "10s"
+     },
+     "scrape_configs": [
+      {
+       "job_name": "llm",
+       "kubernetes_sd_configs": [
+        {
+         "role": "pod",
+         "namespaces": {
+          "names": [
+           "llm"
+          ]
+         }
+        }
+       ],
+       "relabel_configs": [
+        {
+         "source_labels": [
+          "__meta_kubernetes_pod_container_port_name"
+         ],
+         "regex": "http",
+         "action": "keep"
+        },
+        {
+         "source_labels": [
+          "__meta_kubernetes_namespace"
+         ],
+         "target_label": "Namespace"
+        },
+        {
+         "source_labels": [
+          "__meta_kubernetes_pod_name"
+         ],
+         "target_label": "PodName"
+        },
+        {
+         "target_label": "ClusterName",
+         "replacement": "ai-euw1"
+        }
+       ]
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

@@ -1,0 +1,34 @@
+# Once per cluster: the namespace and the ALB IngressClass (EKS Auto Mode's built-in controller).
+# The `alb-public` IngressClass makes internet-facing ALBs. It is used only by the sandbox test entry point
+# (fi-entry.yaml, unauthenticated behind a CIDR allow list). Leave it out unless you need a public entry point,
+# and then put authentication in front of the model (docs/eks.md, "Entry points and authentication").
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: llm
+---
+apiVersion: eks.amazonaws.com/v1
+kind: IngressClassParams
+metadata:
+  name: alb-public
+spec:
+  scheme: internet-facing
+---
+apiVersion: networking.k8s.io/v1
+kind: IngressClass
+metadata:
+  name: alb-public
+spec:
+  controller: eks.amazonaws.com/alb
+  parameters:
+    apiGroup: eks.amazonaws.com
+    kind: IngressClassParams
+    name: alb-public
+---
+# The service account the blueprint's pods run as (k8s/vllm.yaml serviceAccountName). The serving stack's
+# Pod Identity association (-c model_buckets=...) gives it read access to the model bucket(s).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: model-reader
+  namespace: llm

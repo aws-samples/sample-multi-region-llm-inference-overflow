@@ -1,0 +1,549 @@
+<mxfile host="app.diagrams.net" agent="xr-overflow" version="24.0.0">
+  <diagram id="arch" name="1. Architecture">
+    <mxGraphModel dx="1600" dy="1000" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1654" pageHeight="1169" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" value="&lt;b&gt;Capacity-aware multi-Region overflow for SageMaker AI real-time endpoints&lt;/b&gt;&lt;br&gt;Control plane: controller (once a minute). Data plane: client router (every request). Shared state: one DynamoDB item per workload." style="text;html=1;align=left;verticalAlign=top;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="20" y="10" width="1100" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="callers" value="&lt;b&gt;Your application&lt;/b&gt; (any Region or account)&lt;br&gt;your code, not part of this sample" style="swimlane;rounded=1;fillColor=#dae8fc;strokeColor=#1f4e9a;strokeWidth=2;dashed=1;startSize=40;html=1;;fontSize=11;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="20" y="80" width="300" height="326" as="geometry" />
+        </mxCell>
+        <mxCell id="app" value="&lt;b&gt;Your service&lt;/b&gt; (Lambda, ECS, EKS, EC2, ...)&lt;br&gt;before: sagemaker-runtime.invoke_endpoint()&lt;br&gt;&lt;b&gt;after: router.invoke()&lt;/b&gt;, a code change&lt;br&gt;(docs/migrating.md)&lt;br&gt;no internet path? [[caller_networks]] (page 5)" style="rounded=1;whiteSpace=wrap;html=1;fontSize=11;fillColor=#fff2cc;strokeColor=#d6b656;" vertex="1" parent="callers">
+          <mxGeometry x="20" y="48" width="260" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="router" value="&lt;b&gt;Router library&lt;/b&gt; (xr_overflow.router; TypeScript and Java ports in clients/), in your process&lt;br&gt;• cached weights, refresh 10 s, stale after 300 s → 100% home&lt;br&gt;• weighted pick, circuit breaker, max_in_flight spill&lt;br&gt;• one retry only if the model did not run&lt;br&gt;• optional metrics: RequestLatency, TimeToFirstByte, Shed, Errors&lt;br&gt;• Router(session=...): callers in other accounts via an invoker role" style="rounded=1;whiteSpace=wrap;html=1;align=left;spacingLeft=6;fillColor=#ffffff;fontSize=11;" vertex="1" parent="callers">
+          <mxGeometry x="20" y="150" width="260" height="166" as="geometry" />
+        </mxCell>
+        <mxCell id="e_app_router" style="endArrow=block;html=1;fontSize=10;labelBackgroundColor=#ffffff;" edge="1" parent="callers" source="app" target="router" value="import + call">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ctrlregion" value="&lt;b&gt;Controller Region&lt;/b&gt; (not the home Region, recommended)" style="swimlane;rounded=1;fillColor=#fff2cc;strokeColor=#d6b656;startSize=26;html=1;" vertex="1" parent="1">
+          <mxGeometry x="380" y="80" width="420" height="310" as="geometry" />
+        </mxCell>
+        <mxCell id="eb" value="EventBridge&lt;br&gt;rate(1 minute)" style="rounded=1;whiteSpace=wrap;html=1;spacingRight=26;" vertex="1" parent="ctrlregion">
+          <mxGeometry x="20" y="40" width="120" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="lambda" value="&lt;b&gt;Controller Lambda&lt;/b&gt;&lt;br&gt;stateless, reserved concurrency 1, no retries; optional VPC, no internet&lt;br&gt;observe all → step() (pure) → write decision (conditional on version) → act&lt;br&gt;[limits] max_total_instances: account-wide cap" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;fontSize=11;spacingLeft=34;" vertex="1" parent="ctrlregion">
+          <mxGeometry x="170" y="35" width="230" height="118" as="geometry" />
+        </mxCell>
+        <mxCell id="cfg" value="config.toml (bundled)&lt;br&gt;validated at deploy:&lt;br&gt;quotas, image, model, role" style="shape=note;whiteSpace=wrap;html=1;size=14;fontSize=10;" vertex="1" parent="ctrlregion">
+          <mxGeometry x="20" y="100" width="140" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="emf" value="CloudWatch XrOverflow metrics (EMF)&lt;br&gt;spill_open, overflow_share, home_utilization, demand, capacity_*, running_units, home_down, hunt_*, grow_*, stale_write, managed_units, instance_cap_reached" style="rounded=1;whiteSpace=wrap;html=1;fontSize=9;spacingTop=24;" vertex="1" parent="ctrlregion">
+          <mxGeometry x="20" y="180" width="140" height="118" as="geometry" />
+        </mxCell>
+        <mxCell id="ddb" value="&lt;b&gt;DynamoDB global table&lt;/b&gt; xr-overflow-state&lt;br&gt;item per workload: state, version, weights, serving, targets, updated_at" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;size=10;fillColor=#e1d5e7;strokeColor=#9673a6;fontSize=11;spacingRight=40;" vertex="1" parent="ctrlregion">
+          <mxGeometry x="180" y="172" width="220" height="118" as="geometry" />
+        </mxCell>
+        <mxCell id="e_eb_l" style="endArrow=block;html=1;" edge="1" parent="ctrlregion" source="eb" target="lambda">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_l_ddb" value="read / conditional write" style="endArrow=block;startArrow=block;html=1;fontSize=10;labelBackgroundColor=#ffffff;" edge="1" parent="ctrlregion" source="lambda" target="ddb">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_l_emf" style="endArrow=block;html=1;dashed=1;" edge="1" parent="ctrlregion" source="lambda" target="emf">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_router_ddb" value="GetItem&lt;br&gt;(local replica)" style="endArrow=block;html=1;dashed=1;fontSize=10;labelBackgroundColor=#ffffff;exitX=1;exitY=0.4;exitDx=0;exitDy=0;entryX=0;entryY=0.03;entryDx=0;entryDy=0;" edge="1" parent="1" source="router" target="ddb">
+          <mxGeometry x="-0.72" relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="home" value="&lt;b&gt;Home Region&lt;/b&gt;" style="swimlane;rounded=1;fillColor=#d5e8d4;strokeColor=#82b366;startSize=26;html=1;" vertex="1" parent="1">
+          <mxGeometry x="20" y="430" width="380" height="350" as="geometry" />
+        </mxCell>
+        <mxCell id="homeep" value="&lt;b&gt;Home endpoint&lt;/b&gt; (variant or inference component)&lt;br&gt;Instance Pool, min ≥ 1, never scaled by the controller" style="rounded=1;whiteSpace=wrap;html=1;spacingLeft=34;" vertex="1" parent="home">
+          <mxGeometry x="20" y="40" width="340" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="homeaas" value="&lt;b&gt;Application Auto Scaling&lt;/b&gt; (your policy)&lt;br&gt;target tracking on ConcurrentRequestsPerCopy / PerModel (10 s)&lt;br&gt;raises Desired; failed activities = capacity / quota errors" style="rounded=1;whiteSpace=wrap;html=1;fontSize=10;spacingLeft=34;" vertex="1" parent="home">
+          <mxGeometry x="20" y="115" width="340" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="homecw" value="&lt;b&gt;Signals read by the controller&lt;/b&gt;&lt;br&gt;Desired vs Current · MinCapacity · failed activities&lt;br&gt;ConcurrentRequestsPer* (saturation, home + overflow)&lt;br&gt;optional trigger metric (any CloudWatch metric, e.g. ModelLatency, router p90)" style="rounded=1;whiteSpace=wrap;html=1;align=left;fontSize=10;fillColor=#f5f5f5;spacingRight=26;spacingLeft=6;" vertex="1" parent="home">
+          <mxGeometry x="20" y="190" width="340" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="homes3" value="S3 model + ECR image (same Region)" style="rounded=1;whiteSpace=wrap;html=1;fontSize=10;dashed=1;spacingLeft=60;" vertex="1" parent="home">
+          <mxGeometry x="20" y="285" width="340" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="fb" value="&lt;b&gt;Fallback Regions&lt;/b&gt; (within allowed_regions; order = preference)" style="swimlane;rounded=1;fillColor=#f8cecc;strokeColor=#b85450;startSize=26;html=1;" vertex="1" parent="1">
+          <mxGeometry x="440" y="430" width="680" height="350" as="geometry" />
+        </mxCell>
+        <mxCell id="warm" value="&lt;b&gt;Warm&lt;/b&gt; (min ≥ 1)&lt;br&gt;always serving&lt;br&gt;spill at once, no hunt&lt;br&gt;cost: 1 instance 24/7" style="rounded=1;whiteSpace=wrap;html=1;fontSize=11;fontSize=10;spacingLeft=34;" vertex="1" parent="fb">
+          <mxGeometry x="20" y="40" width="200" height="140" as="geometry" />
+        </mxCell>
+        <mxCell id="cold" value="&lt;b&gt;Cold&lt;/b&gt; (inference component, min = 0)&lt;br&gt;hunt: RegisterScalableTarget min 0→1&lt;br&gt;release: min 0 + copies 0&lt;br&gt;measured: ~10 min (g7, 3 wakes), ~20 min (g6e, 1 wake): not faster than on-demand" style="rounded=1;whiteSpace=wrap;html=1;fontSize=11;fontSize=10;spacingLeft=34;" vertex="1" parent="fb">
+          <mxGeometry x="240" y="40" width="200" height="140" as="geometry" />
+        </mxCell>
+        <mxCell id="od" value="&lt;b&gt;On-demand&lt;/b&gt; (on_demand = true)&lt;br&gt;hunt: CreateModel/Config/Endpoint from blueprint, Instance Pool (≤ 5 types)&lt;br&gt;release: DeleteEndpoint (tag xr:managed-by only)&lt;br&gt;optional VPC per Region&lt;br&gt;measured: 7–10 min to serve" style="rounded=1;whiteSpace=wrap;html=1;fontSize=11;fontSize=10;spacingLeft=34;" vertex="1" parent="fb">
+          <mxGeometry x="460" y="40" width="200" height="140" as="geometry" />
+        </mxCell>
+        <mxCell id="fbs3" value="per Region: S3 model copy + ECR image + execution role + quotas (checked by the validator)" style="rounded=1;whiteSpace=wrap;html=1;fontSize=10;dashed=1;spacingLeft=60;" vertex="1" parent="fb">
+          <mxGeometry x="20" y="192" width="640" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="fbnote" value="&lt;b&gt;Overflow scaling&lt;/b&gt;: the controller grows an on-demand overflow itself (UpdateEndpointWeightsAndCapacities, up to max_instances) and adds Regions up to max_overflow_regions; with a scaling_metric, Application Auto Scaling sizes it instead. Cold fallbacks use their own registered policy. Every new instance or copy counts toward max_total_instances.&lt;br&gt;&lt;b&gt;Version gate&lt;/b&gt;: a fallback is used only with tag xr:model-version = model_version.&lt;br&gt;&lt;b&gt;Residency&lt;/b&gt;: every endpoint Region must be in allowed_regions (checked at config load)." style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=11;" vertex="1" parent="fb">
+          <mxGeometry x="20" y="232" width="640" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="e_router_home" value="InvokeEndpoint (weight 1 − share)" style="endArrow=block;html=1;strokeWidth=2;strokeColor=#82b366;fontSize=10;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="router" target="home">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_router_fb" value="InvokeEndpoint (share) / retry" style="endArrow=block;html=1;strokeWidth=2;strokeColor=#b85450;fontSize=10;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="router" target="od">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="320" y="395" />
+              <mxPoint x="1000" y="395" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_l_home" value="observe" style="endArrow=block;html=1;dashed=1;fontSize=10;exitX=1;exitY=0.75;exitDx=0;exitDy=0;entryX=1;entryY=0.5;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="lambda" target="homecw">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="830" y="175" />
+              <mxPoint x="830" y="415" />
+              <mxPoint x="420" y="415" />
+              <mxPoint x="420" y="660" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_l_fb" value="pre-warm / create / release / delete" style="endArrow=block;html=1;fontSize=10;exitX=1;exitY=0.25;exitDx=0;exitDy=0;entryX=0.5;entryY=0;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="lambda" target="cold">
+          <mxGeometry x="0.45" relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="850" y="135" />
+              <mxPoint x="850" y="425" />
+              <mxPoint x="780" y="425" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="deploy" value="&lt;b&gt;Deploy (CDK, infra/)&lt;/b&gt;&lt;br&gt;validate config → synth → stack: table, Lambda (+ current boto3), rule, IAM generated from config (dry run = read-only; -c scoped_scaling=true: only targets tagged xr:managed-by=xr-overflow, never tags)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;dashed=1;spacingLeft=34;" vertex="1" parent="1">
+          <mxGeometry x="880" y="80" width="260" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="e_deploy" style="endArrow=block;html=1;dashed=1;" edge="1" parent="1" source="deploy" target="lambda">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="dash" value="&lt;b&gt;Operations dashboard&lt;/b&gt; (optional, read-only)&lt;br&gt;local: python -m xr_overflow.ui on 127.0.0.1&lt;br&gt;hosted (-c dashboard=true): CloudFront → S3 page; /api/* → API Gateway (Cognito JWT) → read-only Lambda (operators group)&lt;br&gt;reads: state item, endpoints, metrics, controller logs&lt;br&gt;production options: MFA, WAF / IP allow list, CloudFront access logs, custom domain (TLS 1.2)" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;fontSize=11;fillColor=#e1d5e7;strokeColor=#9673a6;spacingLeft=8;" vertex="1" parent="1">
+          <mxGeometry x="1160" y="80" width="330" height="205.0" as="geometry" />
+        </mxCell>
+        <mxCell id="legend" value="&lt;b&gt;Legend&lt;/b&gt;&lt;br&gt;thick green: data plane to home · thick red: data plane to overflow&lt;br&gt;thin solid: control actions · dashed: reads, metrics, deploy" style="text;html=1;align=left;verticalAlign=top;fontSize=11;whiteSpace=wrap;fontSize=10;" vertex="1" parent="1">
+          <mxGeometry x="880" y="250" width="265" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_eb_0" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.eventbridge;fillColor=#E7157B;" vertex="1" parent="ctrlregion">
+          <mxGeometry x="110" y="44" width="26" height="26" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_lambda_0" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.lambda;fillColor=#ED7100;" vertex="1" parent="ctrlregion">
+          <mxGeometry x="176" y="41" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_emf_0" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.cloudwatch_2;fillColor=#E7157B;" vertex="1" parent="ctrlregion">
+          <mxGeometry x="79" y="184" width="22" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_ddb_0" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.dynamodb;fillColor=#C925D1;" vertex="1" parent="ctrlregion">
+          <mxGeometry x="354" y="229" width="36" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_homeep_0" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.sagemaker;fillColor=#01A88D;" vertex="1" parent="home">
+          <mxGeometry x="26" y="46" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_homeaas_0" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.application_auto_scaling;fillColor=#E7157B;" vertex="1" parent="home">
+          <mxGeometry x="26" y="121" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_homecw_0" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.cloudwatch_2;fillColor=#E7157B;" vertex="1" parent="home">
+          <mxGeometry x="330" y="194" width="26" height="26" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_homes3_0" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.s3;fillColor=#7AA116;" vertex="1" parent="home">
+          <mxGeometry x="26" y="289" width="22" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_homes3_1" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.ecr;fillColor=#ED7100;" vertex="1" parent="home">
+          <mxGeometry x="52" y="289" width="22" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_warm_0" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.sagemaker;fillColor=#01A88D;" vertex="1" parent="fb">
+          <mxGeometry x="26" y="46" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_cold_0" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.sagemaker;fillColor=#01A88D;" vertex="1" parent="fb">
+          <mxGeometry x="246" y="46" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_od_0" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.sagemaker;fillColor=#01A88D;" vertex="1" parent="fb">
+          <mxGeometry x="466" y="46" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_fbs3_0" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.s3;fillColor=#7AA116;" vertex="1" parent="fb">
+          <mxGeometry x="26" y="196" width="22" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_fbs3_1" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.ecr;fillColor=#ED7100;" vertex="1" parent="fb">
+          <mxGeometry x="52" y="196" width="22" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_fbs3_2" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.identity_and_access_management;fillColor=#DD344C;" vertex="1" parent="fb">
+          <mxGeometry x="78" y="196" width="22" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_deploy_0" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.cloudformation;fillColor=#E7157B;" vertex="1" parent="1">
+          <mxGeometry x="886" y="86" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_dash_0" value="CloudFront" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.cloudfront;fillColor=#8C4FFF;" vertex="1" parent="1">
+          <mxGeometry x="1181" y="233" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_dash_1" value="WAF" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.waf;fillColor=#DD344C;" vertex="1" parent="1">
+          <mxGeometry x="1232" y="233" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_dash_2" value="S3" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.s3;fillColor=#7AA116;" vertex="1" parent="1">
+          <mxGeometry x="1284" y="233" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_dash_3" value="API Gateway" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.api_gateway;fillColor=#E7157B;" vertex="1" parent="1">
+          <mxGeometry x="1336" y="233" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_dash_4" value="Cognito" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.cognito;fillColor=#DD344C;" vertex="1" parent="1">
+          <mxGeometry x="1388" y="233" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_dash_5" value="Lambda" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.lambda;fillColor=#ED7100;" vertex="1" parent="1">
+          <mxGeometry x="1439" y="233" width="30" height="30" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram id="fsm" name="2. Controller state machine">
+    <mxGraphModel dx="1400" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1654" pageHeight="1169" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="t" value="&lt;b&gt;Per-workload state machine&lt;/b&gt; (controller.step, pure function, state stored in DynamoDB)" style="text;html=1;align=left;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="20" y="10" width="900" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="closed" value="&lt;b&gt;CLOSED&lt;/b&gt;&lt;br&gt;100% home" style="ellipse;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1">
+          <mxGeometry x="40" y="200" width="160" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="hunting" value="&lt;b&gt;HUNTING&lt;/b&gt;&lt;br&gt;100% home&lt;br&gt;pre-warm cold / create on-demand&lt;br&gt;(hunt_parallelism at once)" style="ellipse;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;" vertex="1" parent="1">
+          <mxGeometry x="330" y="190" width="220" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="spilling" value="&lt;b&gt;SPILLING&lt;/b&gt;&lt;br&gt;share = ramp step, or demand-based&lt;br&gt;(saturation), or 1.0 if home down&lt;br&gt;&lt;i&gt;saturation: grow overflow,&lt;br&gt;add Regions (see box)&lt;/i&gt;" style="ellipse;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;" vertex="1" parent="1">
+          <mxGeometry x="670" y="180" width="260" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="draining" value="&lt;b&gt;DRAINING&lt;/b&gt;&lt;br&gt;100% home&lt;br&gt;overflow kept drain_minutes" style="ellipse;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;" vertex="1" parent="1">
+          <mxGeometry x="690" y="430" width="220" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="a1" value="trigger" style="endArrow=block;html=1;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="closed" target="hunting">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="a2" value="a hunted Region serves&lt;br&gt;(others released)" style="endArrow=block;html=1;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="hunting" target="spilling">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="a0" value="warm fallback already serving" style="endArrow=block;html=1;fontSize=11;dashed=1;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="closed" target="spilling">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="120" y="120" />
+              <mxPoint x="800" y="120" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="a3" value="settled for clean_windows&lt;br&gt;(and demand &lt; close_at),&lt;br&gt;open ≥ cooldown_minutes" style="endArrow=block;html=1;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="spilling" target="draining">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="a4" value="drain_minutes over:&lt;br&gt;release / delete overflow" style="endArrow=block;html=1;fontSize=11;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="draining" target="closed">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="120" y="475" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="a5" value="triggered again" style="endArrow=block;html=1;fontSize=11;dashed=1;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="draining" target="spilling">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="960" y="475" />
+              <mxPoint x="960" y="240" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="a6" value="settled during hunt:&lt;br&gt;release / delete hunted" style="endArrow=block;html=1;fontSize=11;dashed=1;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="hunting" target="closed">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="440" y="340" />
+              <mxPoint x="120" y="340" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="a7" value="overflow lost capacity → 100% home, re-hunt next poll" style="endArrow=block;html=1;fontSize=11;dashed=1;strokeColor=#b85450;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="spilling" target="closed">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="800" y="390" />
+              <mxPoint x="160" y="390" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="trig" value="&lt;b&gt;Triggers&lt;/b&gt; (any of)&lt;br&gt;&lt;br&gt;&lt;b&gt;at once&lt;/b&gt;&lt;br&gt;• failed scaling activity: insufficient capacity&lt;br&gt;• failed scaling activity: quota / service limit&lt;br&gt;• saturation ≥ prewarm_at (window average of 10 s metric)&lt;br&gt;• home down for down_minutes (served before, no running capacity)&lt;br&gt;• home unobservable for unobservable_minutes (opt-in) + down_minutes&lt;br&gt;&lt;br&gt;&lt;b&gt;after stall_minutes&lt;/b&gt;&lt;br&gt;• home in service and Desired (≥ MinCapacity) &gt; Current&lt;br&gt;• trigger metric breached (e.g. ModelLatency p90, router RequestLatency p90)&lt;br&gt;&lt;br&gt;&lt;b&gt;never&lt;/b&gt;&lt;br&gt;• home still Creating, or home never served&lt;br&gt;• home unobservable with the option off (nothing changes)" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;fillColor=#f5f5f5;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="1020" y="60" width="380" height="290" as="geometry" />
+        </mxCell>
+        <mxCell id="share" value="&lt;b&gt;Traffic share with saturation&lt;/b&gt;&lt;br&gt;utilization u = (home + overflow concurrency) / (home copies × per_copy_capacity)&lt;br&gt;share = 0 if u ≤ spill_at, else 1 − spill_at / u,&lt;br&gt;but at most overflow capacity / (home + overflow capacity)&lt;br&gt;limited to max_share, changes ≤ max_step per poll&lt;br&gt;pre-warm at prewarm_at, close below close_at (hysteresis)" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="1020" y="410" width="380" height="110" as="geometry" />
+        </mxCell>
+        <mxCell id="multi" value="&lt;b&gt;Several overflow Regions and growth&lt;/b&gt; (saturation, max_overflow_regions &amp;gt; 1)&lt;br&gt;total u = all demand / (home + every overflow instance) × per_copy_capacity&lt;br&gt;&lt;br&gt;&lt;b&gt;total u ≥ prewarm_at&lt;/b&gt;, independently, once per poll:&lt;br&gt;• grow the newest on-demand overflow by 1 instance (UpdateEndpointWeightsAndCapacities, ≤ max_instances, only without scaling_metric); refused, back InService below the target (insufficient capacity), or not running after grow_timeout_minutes → blocked hunt_timeout_minutes; an instance that arrives late is counted&lt;br&gt;• hunt one more Region while fewer than max_overflow_regions serve; a Region in the spill is never hunted again&lt;br&gt;• each new instance or copy uses the account-wide budget (max_total_instances); none left → &quot;stalled, instance cap reached&quot;&lt;br&gt;&lt;br&gt;&lt;b&gt;demand would still be &amp;lt; close_at without a unit&lt;/b&gt; (clean_windows in a row): remove newest first, one instance, or the whole extra Region (weight 0, released after drain_minutes)&lt;br&gt;Overflow share split by running instances. First overflow lost → next one promoted." style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;fontSize=11;fillColor=#fff2cc;strokeColor=#d6b656;" vertex="1" parent="1">
+          <mxGeometry x="1020" y="540" width="380" height="330" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram id="scen" name="3. Scenarios (tested)">
+    <mxGraphModel dx="1400" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1654" pageHeight="1169" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="t" value="&lt;b&gt;Use cases and what the system does&lt;/b&gt; (sandbox measurements, Nov 2026; see docs/test-report.md)" style="text;html=1;align=left;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="20" y="10" width="1200" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="tbl" value="&lt;table border=&quot;1&quot; cellpadding=&quot;5&quot; style=&quot;border-collapse:collapse;font-size:11px&quot;&gt;&lt;tr style=&quot;background:#dae8fc&quot;&gt;&lt;th&gt;Use case&lt;/th&gt;&lt;th&gt;Signal&lt;/th&gt;&lt;th&gt;Controller&lt;/th&gt;&lt;th&gt;Router / traffic&lt;/th&gt;&lt;th&gt;Measured&lt;/th&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Home scale-out stalls (no GPUs)&lt;/td&gt;&lt;td&gt;Desired &amp;gt; Current for stall_minutes&lt;/td&gt;&lt;td&gt;hunt cold + on-demand in parallel, first to serve wins&lt;/td&gt;&lt;td&gt;20% → 50% (ramp)&lt;/td&gt;&lt;td&gt;S1: hunt→serving 9 min 16 s, 0 errors&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Scale-out fails for capacity&lt;/td&gt;&lt;td&gt;failed activity, ICE message&lt;/td&gt;&lt;td&gt;hunt at once&lt;/td&gt;&lt;td&gt;ramp&lt;/td&gt;&lt;td&gt;unit tests; ICE text confirmed in matrix&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Home quota reached&lt;/td&gt;&lt;td&gt;failed activity, service-limit message; Desired ≥ MinCapacity&lt;/td&gt;&lt;td&gt;hunt at once, stays stalled until capacity&lt;/td&gt;&lt;td&gt;ramp&lt;/td&gt;&lt;td&gt;S7: hunt→serving 9 min, 0 errors&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Home slow but not scaling&lt;/td&gt;&lt;td&gt;trigger metric (ModelLatency p90, router RequestLatency p90)&lt;/td&gt;&lt;td&gt;hunt after stall_minutes&lt;/td&gt;&lt;td&gt;ramp&lt;/td&gt;&lt;td&gt;S2 (Invocations): load→hunt 4 min 46 s; S13 router p90: breach→hunt 4 min, 0 errors&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Demand climbing (peak)&lt;/td&gt;&lt;td&gt;saturation ≥ prewarm_at&lt;/td&gt;&lt;td&gt;pre-warm early, share 0 until spill_at&lt;/td&gt;&lt;td&gt;share = 1 − spill_at/u&lt;/td&gt;&lt;td&gt;S10: load step→hunt 1 min 39 s; S11: p50 5.7 s at 2× capacity; S12 close at u=0.31&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Demand above home + one overflow&lt;/td&gt;&lt;td&gt;total saturation ≥ prewarm_at&lt;/td&gt;&lt;td&gt;grow the overflow endpoint and hunt another Region in the same poll&lt;/td&gt;&lt;td&gt;share split by running instances&lt;/td&gt;&lt;td&gt;S17: 2nd instance ~9 min, 2nd Region 8 min 15 s; p50 5.6 s at 3× home capacity; S18 shrink newest first&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Overflow growth refused or rolled back&lt;/td&gt;&lt;td&gt;ResourceLimitExceeded from the update call; or endpoint back InService below the target count&lt;/td&gt;&lt;td&gt;block growth there for hunt_timeout_minutes, keep spilling&lt;/td&gt;&lt;td&gt;unchanged&lt;/td&gt;&lt;td&gt;S19: refused at once; S20: rollback seen on the next poll; 0 errors&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Overflow growth into a real capacity shortage&lt;/td&gt;&lt;td&gt;update ends InService below the target, InsufficientInstanceCapacity&lt;/td&gt;&lt;td&gt;growth marked failed on the next poll, blocked there, keeps spilling; a late instance is counted&lt;/td&gt;&lt;td&gt;split by running capacity (50/50 → 33/67 when the instance arrived)&lt;/td&gt;&lt;td&gt;Round 7: failed on the next poll (8 s); the instance arrived ~12 min later&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Demand above home + overflow together&lt;/td&gt;&lt;td&gt;every Region past its capacity&lt;/td&gt;&lt;td&gt;keeps growing and hunting&lt;/td&gt;&lt;td&gt;share ≤ overflow capacity / total capacity&lt;/td&gt;&lt;td&gt;Round 6: slowest Region p50 16.9 s → 11.0 s&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Instance cap reached&lt;/td&gt;&lt;td&gt;managed_units ≥ max_total_instances&lt;/td&gt;&lt;td&gt;no new create, pre-warm or growth; instance_cap_reached metric, AtInstanceCap alarm&lt;/td&gt;&lt;td&gt;unchanged&lt;/td&gt;&lt;td&gt;Round 7: held at 2 units, 10 refusals in 10 min&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Caller in another account&lt;/td&gt;&lt;td&gt;–&lt;/td&gt;&lt;td&gt;–&lt;/td&gt;&lt;td&gt;Router(session=...) with an invoker role (InvokeEndpoint, GetItem)&lt;/td&gt;&lt;td&gt;Round 7: served from home and overflow; the session could not list endpoints. Round 12: EKS pod (Pod Identity, then the invoker role), 20 of 20 served&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Caller in a VPC without internet access&lt;/td&gt;&lt;td&gt;other Regions' API names resolve to public addresses and time out&lt;/td&gt;&lt;td&gt;–&lt;/td&gt;&lt;td&gt;[[caller_networks]] private: endpoint URL per Region (XR_ENDPOINT_URLS); nat: firewall allow list&lt;/td&gt;&lt;td&gt;Round 11: without URLs 12.8 s per failed attempt; with URLs or NAT, 10 + 10 served, 0 errors; other HTTPS blocked. Round 12 (private EKS caller): far route removed, 20 of 20 served at home&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Home hardware lost / zero copies&lt;/td&gt;&lt;td&gt;home down for down_minutes&lt;/td&gt;&lt;td&gt;hunt, then 100%&lt;/td&gt;&lt;td&gt;retries the 400 'no capacity'; NoRouteError until overflow serves&lt;/td&gt;&lt;td&gt;S8: hunt→serving 10 min&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Home Region API failing&lt;/td&gt;&lt;td&gt;unobservable_minutes (opt-in)&lt;/td&gt;&lt;td&gt;treated as down&lt;/td&gt;&lt;td&gt;100% overflow&lt;/td&gt;&lt;td&gt;S9: hunt 5 min after first failure&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Overflow lost mid-spill&lt;/td&gt;&lt;td&gt;overflow not serving&lt;/td&gt;&lt;td&gt;100% home next poll, re-hunt&lt;/td&gt;&lt;td&gt;breaker + retry&lt;/td&gt;&lt;td&gt;S6: 9 s to react, 0 errors&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Create cannot succeed&lt;/td&gt;&lt;td&gt;endpoint Failed / create error&lt;/td&gt;&lt;td&gt;drop Region at once; delete when not Creating&lt;/td&gt;&lt;td&gt;home only&lt;/td&gt;&lt;td&gt;S3; validator now blocks no-quota types&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Foreign endpoint with on-demand name&lt;/td&gt;&lt;td&gt;no xr:managed-by tag&lt;/td&gt;&lt;td&gt;never used or deleted&lt;/td&gt;&lt;td&gt;never routed&lt;/td&gt;&lt;td&gt;S4/S5&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Controller stopped&lt;/td&gt;&lt;td&gt;weights older than stale_seconds&lt;/td&gt;&lt;td&gt;resumes from stored state on restart&lt;/td&gt;&lt;td&gt;100% home&lt;/td&gt;&lt;td&gt;S15: home 5 min after last write; resume→closed 4 min&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Two controllers (standby, manual invoke)&lt;/td&gt;&lt;td&gt;version check on write&lt;/td&gt;&lt;td&gt;loser writes nothing, acts on nothing&lt;/td&gt;&lt;td&gt;–&lt;/td&gt;&lt;td&gt;S14: 2/2 skipped, no SageMaker calls&lt;/td&gt;&lt;/tr&gt;&lt;/table&gt;" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;overflow=fill;" vertex="1" parent="1">
+          <mxGeometry x="20" y="50" width="1400" height="860" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram id="ha" name="4. Controller high availability">
+    <mxGraphModel dx="1400" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1654" pageHeight="1169" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="t" value="&lt;b&gt;Where state lives and what fails how&lt;/b&gt;" style="text;html=1;align=left;fontSize=14;" vertex="1" parent="1">
+          <mxGeometry x="20" y="10" width="900" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="pri" value="&lt;b&gt;Primary controller&lt;/b&gt; (Region A)&lt;br&gt;EventBridge 1 min → Lambda (reserved concurrency 1)&lt;br&gt;stateless between polls" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;spacingLeft=70;" vertex="1" parent="1">
+          <mxGeometry x="40" y="80" width="300" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="stb" value="&lt;b&gt;Standby controller&lt;/b&gt; (Region B, rule disabled)&lt;br&gt;same stack, same config&lt;br&gt;enable the rule to take over" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;dashed=1;spacingLeft=70;" vertex="1" parent="1">
+          <mxGeometry x="40" y="260" width="300" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="tbl" value="&lt;b&gt;DynamoDB global table&lt;/b&gt;&lt;br&gt;replicas in A, B and every router Region&lt;br&gt;item: state (JSON), version, weights, serving, updated_at, controller" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;size=12;fillColor=#e1d5e7;spacingRight=40;" vertex="1" parent="1">
+          <mxGeometry x="460" y="150" width="320" height="110" as="geometry" />
+        </mxCell>
+        <mxCell id="sm" value="&lt;b&gt;SageMaker&lt;/b&gt; (the real state)&lt;br&gt;endpoints, components, scalable targets, tags&lt;br&gt;re-observed every poll" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;spacingLeft=34;" vertex="1" parent="1">
+          <mxGeometry x="460" y="330" width="320" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="rt" value="&lt;b&gt;Routers&lt;/b&gt;&lt;br&gt;read local replica&lt;br&gt;stale after 300 s → 100% home" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;" vertex="1" parent="1">
+          <mxGeometry x="900" y="150" width="220" height="110" as="geometry" />
+        </mxCell>
+        <mxCell id="e1" value="conditional write (version)" style="endArrow=block;startArrow=block;html=1;fontSize=10;exitX=1;exitY=0.3;exitDx=0;exitDy=0;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="pri" target="tbl">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e2" value="same, only one wins" style="endArrow=block;startArrow=block;html=1;fontSize=10;dashed=1;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="stb" target="tbl">
+          <mxGeometry x="-0.5" relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e3" style="endArrow=block;html=1;dashed=1;" edge="1" parent="1" source="tbl" target="rt">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e4" value="observe / act" style="endArrow=block;startArrow=block;html=1;fontSize=10;exitX=1;exitY=0.8;exitDx=0;exitDy=0;entryX=0;entryY=0.5;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="pri" target="sm">
+          <mxGeometry x="0.6" relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="400" y="152" />
+              <mxPoint x="400" y="370" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="fm" value="&lt;b&gt;Failure modes&lt;/b&gt;&lt;br&gt;• one poll fails or times out → next poll re-reads state and re-observes; actions are idempotent (create ignores 'already exists', deletes and releases retried)&lt;br&gt;• Lambda or Region A down → weights freeze; after stale_seconds routers send 100% home. Enable the standby in Region B.&lt;br&gt;• two controllers at once → version check: the loser skips the workload (stale_write metric) and changes nothing in SageMaker&lt;br&gt;• table Region down → controller cannot write; routers keep their cached item, then go stale → home&lt;br&gt;• home Region down with a stale item → routers send 100% home: run the controller outside the home Region and set stale_seconds above the controller's recovery time&lt;br&gt;&lt;br&gt;&lt;b&gt;Limit&lt;/b&gt;: global tables are last-writer-wins across Regions. The version check is exact within one Region; two controllers writing in two Regions within the replication lag (~1 s) can both succeed. Run one active controller." style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;fontSize=11;fillColor=#f5f5f5;" vertex="1" parent="1">
+          <mxGeometry x="40" y="450" width="1080" height="170" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_pri_0" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.eventbridge;fillColor=#E7157B;" vertex="1" parent="1">
+          <mxGeometry x="46" y="86" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_pri_1" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.lambda;fillColor=#ED7100;" vertex="1" parent="1">
+          <mxGeometry x="80" y="86" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_stb_0" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.eventbridge;fillColor=#E7157B;" vertex="1" parent="1">
+          <mxGeometry x="46" y="266" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_stb_1" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.lambda;fillColor=#ED7100;" vertex="1" parent="1">
+          <mxGeometry x="80" y="266" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_tbl_0" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.dynamodb;fillColor=#C925D1;" vertex="1" parent="1">
+          <mxGeometry x="734" y="203" width="36" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="icon_sm_0" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=9;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.sagemaker;fillColor=#01A88D;" vertex="1" parent="1">
+          <mxGeometry x="466" y="336" width="30" height="30" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram id="net" name="5. Networking">
+    <mxGraphModel dx="1600" dy="1000" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1654" pageHeight="1169" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="t" value="&lt;b&gt;Networking: how requests reach an endpoint, and what network its container has&lt;/b&gt;&lt;br&gt;One fallback Region shown; every Region of the workload is the same. The invocation path never changes: only the container's own network does." style="text;html=1;align=left;verticalAlign=top;fontSize=14;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="20" y="10" width="1500" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="app" value="&lt;b&gt;Your application&lt;/b&gt; with the router library: Python, TypeScript or Java (your code, your compute, any Region or account)&lt;br&gt;one &lt;b&gt;sagemaker-runtime&lt;/b&gt; client per Region · reads the routing item from its DynamoDB replica" style="rounded=1;whiteSpace=wrap;html=1;fontSize=11;fillColor=#dae8fc;strokeColor=#1f4e9a;strokeWidth=2;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="470" y="70" width="640" height="56" as="geometry" />
+        </mxCell>
+        <mxCell id="a_reg" value="1. No VPC (default)&lt;br&gt;&lt;span style='font-weight:normal'&gt;fallback Region, e.g. eu-north-1&lt;/span&gt;" style="points=[];outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=11;fontStyle=1;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_region;strokeColor=#00A4A6;fillColor=none;verticalAlign=top;align=left;spacingLeft=30;fontColor=#00A4A6;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="20" y="160" width="520" height="590" as="geometry" />
+        </mxCell>
+        <mxCell id="a_api" value="&lt;b&gt;SageMaker AI Runtime API&lt;/b&gt;&lt;br&gt;runtime.sagemaker.&amp;lt;region&amp;gt;.amazonaws.com&lt;br&gt;HTTPS, SigV4: the same in all three" style="rounded=1;whiteSpace=wrap;html=1;fontSize=11;fillColor=#f5f5f5;spacingLeft=40;" vertex="1" parent="a_reg">
+          <mxGeometry x="20" y="50" width="300" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="a_api_i" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.sagemaker;fillColor=#01A88D;" vertex="1" parent="a_reg">
+          <mxGeometry x="26" y="62" width="36" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="a_s3" value="S3 model_data" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.s3;fillColor=#7AA116;" vertex="1" parent="a_reg">
+          <mxGeometry x="420" y="140" width="36" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="a_ecr" value="ECR image" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.ecr;fillColor=#ED7100;" vertex="1" parent="a_reg">
+          <mxGeometry x="420" y="215" width="36" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="e_a_inv" value="" edge="1" parent="1" source="app" target="a_api" style="endArrow=block;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeWidth=2;strokeColor=#1f4e9a;exitX=0.05;exitY=1;exitDx=0;exitDy=0;entryX=0.93;entryY=0;entryDx=0;entryDy=0;edgeStyle=orthogonalEdgeStyle;rounded=1;">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="502.0" y="142" />
+              <mxPoint x="319" y="142" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="a_sm" value="SageMaker-managed network" style="points=[];outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=11;fontStyle=1;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_aws_cloud_alt;strokeColor=#5a6b7a;fillColor=#f8f9fa;verticalAlign=top;align=left;spacingLeft=30;fontColor=#5a6b7a;dashed=0;align=right;spacingRight=10;spacingLeft=0;" vertex="1" parent="a_reg">
+          <mxGeometry x="20" y="135" width="370" height="130" as="geometry" />
+        </mxCell>
+        <mxCell id="b_reg" value="2. VPC per Region&lt;br&gt;&lt;span style='font-weight:normal'&gt;fallback Region, e.g. eu-north-1&lt;/span&gt;" style="points=[];outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=11;fontStyle=1;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_region;strokeColor=#00A4A6;fillColor=none;verticalAlign=top;align=left;spacingLeft=30;fontColor=#00A4A6;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="560" y="160" width="520" height="590" as="geometry" />
+        </mxCell>
+        <mxCell id="b_api" value="&lt;b&gt;SageMaker AI Runtime API&lt;/b&gt;&lt;br&gt;runtime.sagemaker.&amp;lt;region&amp;gt;.amazonaws.com&lt;br&gt;HTTPS, SigV4: the same in all three" style="rounded=1;whiteSpace=wrap;html=1;fontSize=11;fillColor=#f5f5f5;spacingLeft=40;" vertex="1" parent="b_reg">
+          <mxGeometry x="20" y="50" width="300" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="b_api_i" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.sagemaker;fillColor=#01A88D;" vertex="1" parent="b_reg">
+          <mxGeometry x="26" y="62" width="36" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="b_s3" value="S3 model_data" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.s3;fillColor=#7AA116;" vertex="1" parent="b_reg">
+          <mxGeometry x="430" y="140" width="36" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="b_ecr" value="ECR image" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.ecr;fillColor=#ED7100;" vertex="1" parent="b_reg">
+          <mxGeometry x="430" y="215" width="36" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="e_b_inv" value="" edge="1" parent="1" source="app" target="b_api" style="endArrow=block;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeWidth=2;strokeColor=#1f4e9a;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.93;entryY=0;entryDx=0;entryDy=0;edgeStyle=orthogonalEdgeStyle;rounded=1;">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="790.0" y="142" />
+              <mxPoint x="859" y="142" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="b_sm" value="SageMaker-managed network" style="points=[];outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=11;fontStyle=1;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_aws_cloud_alt;strokeColor=#5a6b7a;fillColor=#f8f9fa;verticalAlign=top;align=left;spacingLeft=30;fontColor=#5a6b7a;dashed=0;align=right;spacingRight=10;spacingLeft=0;" vertex="1" parent="b_reg">
+          <mxGeometry x="20" y="135" width="370" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="c_reg" value="3. Network isolation&lt;br&gt;&lt;span style='font-weight:normal'&gt;fallback Region, e.g. eu-north-1&lt;/span&gt;" style="points=[];outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=11;fontStyle=1;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_region;strokeColor=#00A4A6;fillColor=none;verticalAlign=top;align=left;spacingLeft=30;fontColor=#00A4A6;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="1100" y="160" width="520" height="590" as="geometry" />
+        </mxCell>
+        <mxCell id="c_api" value="&lt;b&gt;SageMaker AI Runtime API&lt;/b&gt;&lt;br&gt;runtime.sagemaker.&amp;lt;region&amp;gt;.amazonaws.com&lt;br&gt;HTTPS, SigV4: the same in all three" style="rounded=1;whiteSpace=wrap;html=1;fontSize=11;fillColor=#f5f5f5;spacingLeft=40;" vertex="1" parent="c_reg">
+          <mxGeometry x="20" y="50" width="300" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="c_api_i" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.sagemaker;fillColor=#01A88D;" vertex="1" parent="c_reg">
+          <mxGeometry x="26" y="62" width="36" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="c_s3" value="S3 model_data" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.s3;fillColor=#7AA116;" vertex="1" parent="c_reg">
+          <mxGeometry x="420" y="140" width="36" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="c_ecr" value="ECR image" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.ecr;fillColor=#ED7100;" vertex="1" parent="c_reg">
+          <mxGeometry x="420" y="215" width="36" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="e_c_inv" value="" edge="1" parent="1" source="app" target="c_api" style="endArrow=block;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeWidth=2;strokeColor=#1f4e9a;exitX=0.95;exitY=1;exitDx=0;exitDy=0;entryX=0.93;entryY=0;entryDx=0;entryDy=0;edgeStyle=orthogonalEdgeStyle;rounded=1;">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1078.0" y="142" />
+              <mxPoint x="1399" y="142" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="c_sm" value="SageMaker-managed network" style="points=[];outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=11;fontStyle=1;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_aws_cloud_alt;strokeColor=#5a6b7a;fillColor=#f8f9fa;verticalAlign=top;align=left;spacingLeft=30;fontColor=#5a6b7a;dashed=0;align=right;spacingRight=10;spacingLeft=0;" vertex="1" parent="c_reg">
+          <mxGeometry x="20" y="135" width="370" height="130" as="geometry" />
+        </mxCell>
+        <mxCell id="a_inst" value="&lt;b&gt;Endpoint instance&lt;/b&gt;&lt;br&gt;container (vLLM)" style="rounded=1;whiteSpace=wrap;html=1;fontSize=11;spacingLeft=36;" vertex="1" parent="a_sm">
+          <mxGeometry x="20" y="35" width="230" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="a_inst_i" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.sagemaker;fillColor=#01A88D;" vertex="1" parent="a_sm">
+          <mxGeometry x="26" y="45" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="a_out" value="the container's traffic uses SageMaker's network, with internet access" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=11;fontSize=10;" vertex="1" parent="a_sm">
+          <mxGeometry x="20" y="92" width="340" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="a_n" value="• Nothing to set up in your account.&lt;br&gt;• SageMaker pulls the image and copies &lt;code&gt;model_data&lt;/code&gt; before the container starts.&lt;br&gt;• The container can reach the internet, for example to download a model at start." style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=11;" vertex="1" parent="a_reg">
+          <mxGeometry x="20" y="290" width="480" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="e_a_route" value="" edge="1" parent="1" source="a_api" target="a_inst" style="endArrow=block;html=1;fontSize=10;labelBackgroundColor=#ffffff;exitX=0.3;exitY=1;exitDx=0;exitDy=0;entryX=0.3;entryY=0;entryDx=0;entryDy=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_a_s3" value="" edge="1" parent="1" source="a_s3" target="a_inst" style="endArrow=block;html=1;fontSize=10;labelBackgroundColor=#ffffff;dashed=1;strokeColor=#5a6b7a;entryX=1;entryY=0.5;entryDx=0;entryDy=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_a_ecr" value="" edge="1" parent="1" source="a_ecr" target="a_inst" style="endArrow=block;html=1;fontSize=10;labelBackgroundColor=#ffffff;dashed=1;strokeColor=#5a6b7a;entryX=1;entryY=0.5;entryDx=0;entryDy=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="b_inst" value="&lt;b&gt;Endpoint instance&lt;/b&gt;&lt;br&gt;container (vLLM)" style="rounded=1;whiteSpace=wrap;html=1;fontSize=11;spacingLeft=36;" vertex="1" parent="b_sm">
+          <mxGeometry x="20" y="30" width="230" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="b_inst_i" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.sagemaker;fillColor=#01A88D;" vertex="1" parent="b_sm">
+          <mxGeometry x="26" y="40" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="b_vpc" value="Your VPC in this Region" style="points=[];outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=11;fontStyle=1;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_vpc2;strokeColor=#8C4FFF;fillColor=none;verticalAlign=top;align=left;spacingLeft=30;fontColor=#8C4FFF;dashed=0;align=right;spacingRight=10;spacingLeft=0;" vertex="1" parent="b_reg">
+          <mxGeometry x="20" y="245" width="380" height="230" as="geometry" />
+        </mxCell>
+        <mxCell id="b_sub1" value="private subnet, AZ a" style="points=[];outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=11;fontStyle=1;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_security_group;strokeColor=#00A4A6;fillColor=#E6F6F7;verticalAlign=top;align=left;spacingLeft=30;fontColor=#00A4A6;dashed=0;verticalAlign=bottom;align=center;spacingLeft=0;spacingBottom=4;fontSize=10;" vertex="1" parent="b_vpc">
+          <mxGeometry x="15" y="35" width="170" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="b_sub2" value="private subnet, AZ b" style="points=[];outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=11;fontStyle=1;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_security_group;strokeColor=#00A4A6;fillColor=#E6F6F7;verticalAlign=top;align=left;spacingLeft=30;fontColor=#00A4A6;dashed=0;verticalAlign=bottom;align=center;spacingLeft=0;spacingBottom=4;fontSize=10;" vertex="1" parent="b_vpc">
+          <mxGeometry x="195" y="35" width="170" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="b_eni" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.elastic_network_interface;fillColor=#8C4FFF;" vertex="1" parent="b_sub1">
+          <mxGeometry x="20" y="25" width="36" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="b_sg" value="network interface&lt;br&gt;security_group_ids apply" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=11;fontSize=10;" vertex="1" parent="b_sub1">
+          <mxGeometry x="62" y="25" width="105" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="b_sub2n" value="second subnet: SageMaker needs two Availability Zones" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=11;fontSize=10;align=center;" vertex="1" parent="b_sub2">
+          <mxGeometry x="10" y="30" width="150" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="b_vpce" value="S3 gateway endpoint (or NAT)" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.endpoints;fillColor=#8C4FFF;" vertex="1" parent="b_vpc">
+          <mxGeometry x="300" y="165" width="36" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="b_n" value="• Set per Region in &lt;code&gt;[workloads.blueprint.vpc.&amp;lt;region&amp;gt;]&lt;/code&gt;: a VPC cannot span Regions.&lt;br&gt;• The container's traffic leaves through the interface in your subnet; your routes and security groups decide what it reaches (S3 here through the gateway endpoint).&lt;br&gt;• The execution role needs the EC2 network-interface permissions; checked before deploy.&lt;br&gt;• Tested: InService in 9.8 min, invoked from outside the VPC." style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=11;" vertex="1" parent="b_reg">
+          <mxGeometry x="20" y="485" width="480" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="e_b_route" value="" edge="1" parent="1" source="b_api" target="b_inst" style="endArrow=block;html=1;fontSize=10;labelBackgroundColor=#ffffff;exitX=0.3;exitY=1;exitDx=0;exitDy=0;entryX=0.3;entryY=0;entryDx=0;entryDy=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_b_eni" value="" edge="1" parent="1" source="b_inst" target="b_eni" style="endArrow=block;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#8C4FFF;strokeWidth=2;exitX=0.12;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_b_vpce" value="" edge="1" parent="1" source="b_eni" target="b_vpce" style="endArrow=block;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#8C4FFF;strokeWidth=2;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;edgeStyle=orthogonalEdgeStyle;rounded=1;">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="603" y="483" />
+              <mxPoint x="603" y="588" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_b_s3" value="" edge="1" parent="1" source="b_vpce" target="b_s3" style="endArrow=block;html=1;fontSize=10;labelBackgroundColor=#ffffff;strokeColor=#8C4FFF;strokeWidth=2;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;edgeStyle=orthogonalEdgeStyle;rounded=1;">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="972" y="588" />
+              <mxPoint x="972" y="318" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_b_ecr" value="" edge="1" parent="1" source="b_ecr" target="b_inst" style="endArrow=block;html=1;fontSize=10;labelBackgroundColor=#ffffff;dashed=1;strokeColor=#5a6b7a;entryX=1;entryY=0.5;entryDx=0;entryDy=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="c_inst" value="&lt;b&gt;Endpoint instance&lt;/b&gt;&lt;br&gt;container: &lt;b&gt;no network at all&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fontSize=11;spacingLeft=36;strokeColor=#DD344C;strokeWidth=2;" vertex="1" parent="c_sm">
+          <mxGeometry x="20" y="35" width="230" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="c_inst_i" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=10;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.sagemaker;fillColor=#01A88D;" vertex="1" parent="c_sm">
+          <mxGeometry x="26" y="45" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="c_x" value="✕ not even DNS: no internet, no Hugging Face hub, no AWS APIs (with or without your VPC)" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=11;fontSize=10;fontColor=#DD344C;" vertex="1" parent="c_sm">
+          <mxGeometry x="20" y="92" width="345" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="c_n" value="• Set with &lt;code&gt;network_isolation = true&lt;/code&gt;.&lt;br&gt;• SageMaker still pulls the image and copies &lt;code&gt;model_data&lt;/code&gt;: use it with &lt;code&gt;model_data&lt;/code&gt; or a model built into the image.&lt;br&gt;• Tested: isolated endpoints served (no VPC, and in a private VPC). The same container told to download its model failed on DNS; without isolation it served.&lt;br&gt;• The controller's role may create only isolated models." style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=11;" vertex="1" parent="c_reg">
+          <mxGeometry x="20" y="290" width="480" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="e_c_route" value="" edge="1" parent="1" source="c_api" target="c_inst" style="endArrow=block;html=1;fontSize=10;labelBackgroundColor=#ffffff;exitX=0.3;exitY=1;exitDx=0;exitDy=0;entryX=0.3;entryY=0;entryDx=0;entryDy=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_c_s3" value="" edge="1" parent="1" source="c_s3" target="c_inst" style="endArrow=block;html=1;fontSize=10;labelBackgroundColor=#ffffff;dashed=1;strokeColor=#5a6b7a;entryX=1;entryY=0.5;entryDx=0;entryDy=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_c_ecr" value="" edge="1" parent="1" source="c_ecr" target="c_inst" style="endArrow=block;html=1;fontSize=10;labelBackgroundColor=#ffffff;dashed=1;strokeColor=#5a6b7a;entryX=1;entryY=0.5;entryDx=0;entryDy=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="paths" value="&lt;b&gt;How your application reaches every Region's API&lt;/b&gt; (unchanged by the three options above)&lt;table border='1' cellpadding='4' style='border-collapse:collapse;font-size:11px;margin-top:6px'&gt;&lt;tr style='background:#dae8fc'&gt;&lt;th&gt;Your network today&lt;/th&gt;&lt;th&gt;With the router&lt;/th&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Internet gateway or NAT gateway&lt;/td&gt;&lt;td&gt;Every Region works, nothing to add. Optional &lt;b&gt;[[caller_networks]] mode = &quot;nat&quot;&lt;/b&gt;: a Network Firewall rule group that allows HTTPS only to the Regions' SageMaker Runtime and DynamoDB host names (tested: other HTTPS dropped).&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;No internet path: interface VPC endpoint &lt;code&gt;sagemaker.runtime&lt;/code&gt; with private DNS (for example an EKS cluster)&lt;/td&gt;&lt;td&gt;Home works; other Regions time out. &lt;b&gt;[[caller_networks]] mode = &quot;private&quot;&lt;/b&gt;: per Region, an interface endpoint in a small VPC on your Transit Gateway; the router uses its own DNS name (&lt;code&gt;endpoint_urls&lt;/code&gt; / &lt;code&gt;XR_ENDPOINT_URLS&lt;/code&gt;), no Route 53 zone (tested: 10 + 10 served). Test caller: -c caller_eks deploys a private EKS cluster that runs the check as a pod. Cross-Region PrivateLink does not support SageMaker Runtime or DynamoDB today.&lt;/td&gt;&lt;/tr&gt;&lt;tr&gt;&lt;td&gt;Egress allow list of hostnames&lt;/td&gt;&lt;td&gt;Add each fallback Region's &lt;code&gt;runtime.sagemaker.&amp;lt;region&amp;gt;.amazonaws.com&lt;/code&gt; and DynamoDB in your Region&lt;/td&gt;&lt;/tr&gt;&lt;/table&gt;Check from inside the callers' VPC: &lt;code&gt;python -m xr_overflow.netcheck&lt;/code&gt;. A SageMaker AI domain (Studio) is not involved. Details: README 'Callers in a VPC without internet access', docs/migrating.md." style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;overflow=fill;" vertex="1" parent="1">
+          <mxGeometry x="20" y="770" width="1600" height="175" as="geometry" />
+        </mxCell>
+        <mxCell id="legend" value="&lt;b&gt;Legend&lt;/b&gt;: thick blue = invocation (your code) · dashed grey = SageMaker pulls image and model for the container · purple = the container's own traffic" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="20" y="950" width="1200" height="24" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

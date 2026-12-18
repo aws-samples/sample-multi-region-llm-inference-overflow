@@ -1,0 +1,42 @@
+# SANDBOX TEST SHAPE ONLY. This ALB is internet-facing, and the model behind it has NO authentication: the only
+# protection is the CIDR allow list ({allow_cidrs}). It let the test rounds reach the models from a test host. Do not use
+# it for real traffic. For an entry point you adopt, put authentication in front of the model and keep it off the
+# internet where you can: VPC Lattice with IAM (entry-internal.yaml), an internal ALB with mTLS or JWT, or API Gateway
+# with IAM (docs/eks.md, "Entry points and authentication"), and follow your own security requirements.
+# The entry point for one model name: a Service and an internet-facing ALB restricted to the test host, HTTPS from an
+# imported ACM certificate. It exists before any Deployment (the URL in the config must be stable); with no pods the ALB
+# answers 503 and the controller's `serving` keeps routers away. Placeholders: {name} {cert_arn} {allow_cidrs}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {name}
+  namespace: llm
+spec:
+  selector: {app: {name}}
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {name}
+  namespace: llm
+  annotations:
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/certificate-arn: {cert_arn}
+    alb.ingress.kubernetes.io/inbound-cidrs: {allow_cidrs}
+    alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=300
+    alb.ingress.kubernetes.io/healthcheck-path: /health
+spec:
+  ingressClassName: alb-public
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {name}
+                port: {name: http}
+

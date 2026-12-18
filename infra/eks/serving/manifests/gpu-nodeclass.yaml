@@ -1,0 +1,24 @@
+# EKS Auto Mode NodeClass that selects an EC2 capacity reservation, so the GPU NodePool launches reserved
+# instances first (nodes labelled karpenter.sh/capacity-type: reserved). The same selector takes an
+# On-Demand Capacity Reservation (cr-...), a Capacity Block for ML (also cr-...; nodes get
+# eks.amazonaws.com/capacity-reservation-type: capacity-block) or an interruptible reservation (nodes get
+# eks.amazonaws.com/capacity-reservation-interruptible: "true" and are drained on the 2-minute notice).
+# Several reservations: repeat the id term, or select them by tags.
+# Everything else is the bundled default NodeClass's behaviour (role, subnets and security group come from
+# the serving stack's output NodeRoleName, its tagged private subnets and the cluster's security group).
+# Placeholders: {node_role} {stack_name} (the serving stack: its private subnets carry CloudFormation's
+# stack-name tag and CDK's subnet-type tag) {cluster_name} {reservation_id} (cr-...).
+# Once any NodeClass in the cluster selects reservations, Auto Mode stops matching open ODCRs on its own:
+# every reservation the cluster should use must be listed here (by id, or by tags).
+apiVersion: eks.amazonaws.com/v1
+kind: NodeClass
+metadata:
+  name: gpu-reserved
+spec:
+  role: "{node_role}"
+  subnetSelectorTerms:
+    - tags: {"aws:cloudformation:stack-name": "{stack_name}", "aws-cdk:subnet-type": "Private"}
+  securityGroupSelectorTerms:
+    - tags: {"aws:eks:cluster-name": "{cluster_name}"}
+  capacityReservationSelectorTerms:
+    - id: "{reservation_id}"

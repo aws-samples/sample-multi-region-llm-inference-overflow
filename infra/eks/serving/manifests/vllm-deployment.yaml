@@ -1,0 +1,63 @@
+# vLLM serving a small open model from the Hugging Face Hub: the sandbox "real model" for GPU rounds and the
+# blueprint the controller applies on demand. Placeholders filled by the controller: {name} {namespace} {region}
+# {replicas} {workload} {model_version}; by the sandbox tooling: {model} {max_seqs} {max_queued}.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {name}
+  namespace: {namespace}
+  labels: {app: {name}}
+spec:
+  replicas: {replicas}
+  selector:
+    matchLabels: {app: {name}}
+  strategy: {type: Recreate}
+  template:
+    metadata:
+      labels: {app: {name}}
+    spec:
+      enableServiceLinks: false   # a Service named like the app would inject VLLM_PORT=tcp://..., which vLLM rejects
+      terminationGracePeriodSeconds: 30
+      securityContext:            # not root: vLLM needs no privileges, only writable cache directories (below)
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      nodeSelector: {karpenter.sh/nodepool: gpu}
+      tolerations:
+        - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.34.0
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          args: ["--model", "{model}", "--served-model-name", "{workload}", "--max-model-len", "2048",
+                 "--max-num-seqs", "{max_seqs}", "--max-num-queued-reqs", "{max_queued}", "--gpu-memory-utilization", "0.85",
+                 "--port", "8000"]
+          env:
+            - {name: HOME, value: /cache}
+            - {name: HF_HOME, value: /cache/huggingface}
+          ports:
+            - {name: http, containerPort: 8000}
+          resources:
+            limits: {nvidia.com/gpu: 1}
+            requests: {nvidia.com/gpu: 1, cpu: "2", memory: "8Gi"}
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 5
+            failureThreshold: 120
+          startupProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+            failureThreshold: 90
+          volumeMounts:
+            - {name: cache, mountPath: /cache}
+            - {name: shm, mountPath: /dev/shm}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: cache, emptyDir: {sizeLimit: 40Gi}}
+        - {name: shm, emptyDir: {medium: Memory, sizeLimit: 2Gi}}
+        - {name: tmp, emptyDir: {sizeLimit: 4Gi}}
