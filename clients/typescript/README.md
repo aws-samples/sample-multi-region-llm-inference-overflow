@@ -4,7 +4,7 @@ A port of [`xr_overflow.router`](../../src/xr_overflow/router.py) for Node.js 20
 SDK for JavaScript v3. It behaves like the Python router: same routing item, weights, circuit
 breaker, admission control (`maxInFlight`), stale-item fallback, retry rules and metrics. The
 tests in `test/router.test.ts` are the cases of `tests/test_router.py`. What the router does and
-why is in [Use the router](../../README.md#use-the-router) and [docs/migrating.md](../../docs/migrating.md).
+why is in [Use the router](../../docs/router.md#use-the-router) and [docs/migrating.md](../../docs/migrating.md).
 
 ## Build and test
 

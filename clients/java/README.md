@@ -4,7 +4,7 @@ A port of [`xr_overflow.router`](../../src/xr_overflow/router.py) for Java 17 or
 for Java 2.x. It behaves like the Python router: same routing item, weights, circuit breaker,
 admission control (`maxInFlight`), stale-item fallback, retry rules and metrics. The tests in
 `src/test/java/.../RouterTest.java` are the cases of `tests/test_router.py`. What the router does and
-why is in [Use the router](../../README.md#use-the-router) and [docs/migrating.md](../../docs/migrating.md).
+why is in [Use the router](../../docs/router.md#use-the-router) and [docs/migrating.md](../../docs/migrating.md).
 
 ## Build and test
 

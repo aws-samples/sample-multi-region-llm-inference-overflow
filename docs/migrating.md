@@ -126,7 +126,7 @@ retry read timeouts or other model errors, because the request may already have 
       | How your application reaches SageMaker today | With the router |
       |---|---|
       | Internet gateway or NAT gateway to the public Regional endpoint | Works for every Region with no change. |
-      | Interface VPC endpoint `com.amazonaws.<home>.sagemaker.runtime` with private DNS, no internet path | Calls to home still use it. Its private DNS covers only the home Region's hostname, so calls to the other Regions resolve to their public endpoints and time out. Use `[[caller_networks]]` ([Callers in a VPC without internet access](../README.md#callers-in-a-vpc-without-internet-access)): `mode = "private"` deploys an interface endpoint per Region on your Transit Gateway, and the router uses its own DNS name (`endpoint_urls`, no Route 53 zone); `mode = "nat"` deploys a Network Firewall allow list for your NAT gateway. Cross-Region PrivateLink does not list SageMaker Runtime or DynamoDB at the time of writing ([supported services](https://docs.aws.amazon.com/vpc/latest/privatelink/aws-services-cross-region-privatelink-support.html)). |
+      | Interface VPC endpoint `com.amazonaws.<home>.sagemaker.runtime` with private DNS, no internet path | Calls to home still use it. Its private DNS covers only the home Region's hostname, so calls to the other Regions resolve to their public endpoints and time out. Use `[[caller_networks]]` ([Callers in a VPC without internet access](private-callers.md#callers-in-a-vpc-without-internet-access)): `mode = "private"` deploys an interface endpoint per Region on your Transit Gateway, and the router uses its own DNS name (`endpoint_urls`, no Route 53 zone); `mode = "nat"` deploys a Network Firewall allow list for your NAT gateway. Cross-Region PrivateLink does not list SageMaker Runtime or DynamoDB at the time of writing ([supported services](https://docs.aws.amazon.com/vpc/latest/privatelink/aws-services-cross-region-privatelink-support.html)). |
       | VPC endpoint policies or egress firewalls that allow listed hostnames | Add each fallback Region's `runtime.sagemaker.<region>.amazonaws.com`, and DynamoDB in the router's Region. `mode = "nat"` builds that list as a Network Firewall rule group. |
 
       Check the result from inside the callers' VPC with `python -m xr_overflow.netcheck`.
@@ -138,7 +138,7 @@ retry read timeouts or other model errors, because the request may already have 
       to the Regional SageMaker Runtime API, over the public endpoint or an interface VPC endpoint.
       A VPC belongs to one Region, so a fallback whose container needs a VPC needs subnets and
       security groups in its own Region: set them per Region in the blueprint
-      ([On-demand endpoints in a VPC](../README.md#on-demand-endpoints-in-a-vpc)).
+      ([On-demand endpoints in a VPC](configuration.md#on-demand-endpoints-in-a-vpc)).
       Diagram: [networking](architecture-5-networking.png).
 - [ ] **Latency and data residency.** The router itself adds no hop and no measurable time
       ([latency.md](latency.md)). Some requests are now served from another Region, within
@@ -166,4 +166,4 @@ retry read timeouts or other model errors, because the request may already have 
 3. Turn the controller live (`-c dry_run=false`) once every caller of the workload uses the router.
    A caller left on the plain SDK keeps loading home during a spill, so the spill relieves less.
 
-All router options are in [Use the router](../README.md#use-the-router).
+All router options are in [Use the router](router.md#use-the-router).

@@ -89,7 +89,7 @@ Inference account (only this workload's endpoints, all its Regions)
    `Router(session=...)`.
 6. **Callers without internet access** (for example EKS clusters that only use interface
    endpoints) need a network path to every Region's SageMaker Runtime API: `[[caller_networks]]`
-   ([README](../README.md#callers-in-a-vpc-without-internet-access)). Deploy those stacks in the
+   ([README](private-callers.md#callers-in-a-vpc-without-internet-access)). Deploy those stacks in the
    account that owns the callers' network and Transit Gateways, which is usually not the inference
    account. Invocations still cross accounts through the invoker role: the interface endpoint only
    carries the HTTPS call. Round 12 of the [test report](test-report.md) ran this with two
@@ -150,7 +150,7 @@ endpoint execution role. Attach them as a real SCP in a test organization before
 - Who is paged for `workload_error`, `hunt_timeout`, `no_fallback_candidates`, and a spill that
   stays open longer than expected.
 - How to fail the controller over to the standby Region
-  ([high availability](../README.md#high-availability-of-the-controller)).
+  ([high availability](how-it-works.md#high-availability-of-the-controller)).
 
 ## Production settings, all optional
 

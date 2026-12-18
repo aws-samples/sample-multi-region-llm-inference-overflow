@@ -102,7 +102,7 @@ Both variants only read. Neither can change the controller, the table or any end
 - **Routers** carry the inference payloads, so the same choices apply to them. A caller's VPC can
   reach its own Region's `sagemaker.runtime` endpoint privately. For the other Regions,
   `[[caller_networks]]` deploys one of two patterns (tested; see the README section
-  [Callers in a VPC without internet access](../README.md#callers-in-a-vpc-without-internet-access)):
+  [Callers in a VPC without internet access](private-callers.md#callers-in-a-vpc-without-internet-access)):
   - `mode = "private"`: per Region, a VPC with **no internet or NAT gateway**, VPC flow logs, and a
     `sagemaker.runtime` interface endpoint whose security group admits **only TCP 443 from the
     configured caller CIDRs**, which the config accepts only as private IPv4 ranges (not

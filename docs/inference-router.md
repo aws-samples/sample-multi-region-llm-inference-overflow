@@ -14,11 +14,11 @@ adds to it, and how the two can be used together.
 
 | Need | SageMaker Inference Router | This sample |
 |---|---|---|
-| Home endpoint returns errors or times out | moves traffic based on the destinations' health | the routers' circuit breaker and outlier detection, and `[workloads.health]` in the controller ([README](../README.md)) |
+| Home endpoint returns errors or times out | moves traffic based on the destinations' health | the routers' circuit breaker and outlier detection, and `[workloads.health]` in the controller ([how it works](how-it-works.md)) |
 | Move a share of traffic before home fails (planned spill, saturation signal) | no | yes: weights, `spill_at`, ramp |
 | Standby has no capacity yet (cold, on-demand, scaled to zero) | routes to destinations that can serve | pre-warms, creates and grows the standby |
 | Endpoints on SageMaker HyperPod or Amazon EKS | SageMaker endpoints | yes ([eks.md](eks.md)) |
-| Private callers reaching other Regions | one interface endpoint in the router's Region | one endpoint VPC per Region over Transit Gateway ([README](../README.md#callers-in-a-vpc-without-internet-access)) |
+| Private callers reaching other Regions | one interface endpoint in the router's Region | one endpoint VPC per Region over Transit Gateway ([README](private-callers.md#callers-in-a-vpc-without-internet-access)) |
 | Response streaming | see the service documentation | yes |
 | Code in the callers | the Inference Router runtime client | this sample's router library (Python, TypeScript, Java) |
 
