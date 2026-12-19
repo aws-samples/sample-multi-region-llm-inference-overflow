@@ -12,6 +12,10 @@ Service (Amazon EKS)** clusters, and one workload can mix them.
 > teams to meet your organizational security, regulatory and compliance requirements before
 > deployment.
 
+<img src="docs/overview.png" alt="Overview: a controller (EventBridge, Lambda, DynamoDB global table) watches the home Region, starts or creates a standby in an overflow Region, and writes weights that the router library in your application uses to split requests between the two Regions" width="860">
+
+The full diagrams (state machine, tested scenarios, high availability, networking) are in [How it works](docs/how-it-works.md).
+
 ## The problem
 
 - **Scaling stays in one Region.** Autoscaling, SageMaker AI
