@@ -89,6 +89,51 @@ The router refuses `EndpointName`, `InferenceComponentName`, `Body`, `ContentTyp
 extra keyword arguments with a `TypeError` before sending anything. Code moved from a plain call
 often keeps them, and `EndpointName` would otherwise pin every Region to one endpoint name.
 
+### If your application uses the SageMaker Python SDK
+
+The SageMaker Python SDK (`pip install sagemaker`) calls the same `InvokeEndpoint` API, so its
+calls bypass the router in the same way and need the same change. Keep the SDK for what it does
+well, building and deploying models; send the requests through the router. The sample itself does
+not use the SDK, so its version (v2 or v3) does not matter here.
+
+```python
+import json
+
+# Before, SDK v2: a Predictor bound to one endpoint in one Region
+from sagemaker.predictor import Predictor
+from sagemaker.serializers import JSONSerializer
+from sagemaker.deserializers import JSONDeserializer
+
+predictor = Predictor("chat-home", component_name="chat-home-ic",
+                      serializer=JSONSerializer(), deserializer=JSONDeserializer())
+result = predictor.predict({"messages": messages, "max_tokens": 512})
+
+# Before, SDK v3: the Endpoint resource from sagemaker-core
+from sagemaker.core.resources import Endpoint
+
+endpoint = Endpoint.get(endpoint_name="chat-home", region="eu-central-1")
+r = endpoint.invoke(body=json.dumps({"messages": messages, "max_tokens": 512}),
+                    content_type="application/json", accept="application/json",
+                    inference_component_name="chat-home-ic")
+
+# After, either version: serialize yourself, then send through the router
+res = router.invoke(json.dumps({"messages": messages, "max_tokens": 512}).encode(),
+                    content_type="application/json", accept="application/json")
+result = json.loads(res.body)
+```
+
+- **Serialization moves into your code.** A `Predictor` serializes the request and deserializes
+  the response with the classes you gave it. The router sends bytes and returns bytes, like
+  `invoke_endpoint`: encode the request and decode `res.body` yourself, with the same format.
+- **Streaming** (`Predictor.predict_stream` in v2, `Endpoint.invoke_with_response_stream` in v3)
+  becomes `router.invoke_stream()`, as shown above.
+- **Deploying with the SDK still works.** The controller does not care how the home endpoint and
+  cold standbys were created (`model.deploy()` in v2, `ModelBuilder` in v3, CloudFormation or the
+  console). On-demand standbys are created by the controller from `[workloads.blueprint]`, not by
+  the SDK.
+- **Asynchronous endpoints** (`AsyncPredictor`, `Endpoint.invoke_async`) are not covered by the
+  router, which serves real-time requests only.
+
 ## What the router retries, and what your code should still do
 
 The router retries once, in another serving Region, only when the model certainly did not run:
