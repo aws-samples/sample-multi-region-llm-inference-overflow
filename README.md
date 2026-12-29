@@ -28,11 +28,11 @@ Service (Amazon EKS)** clusters, and one workload can mix them.
 
 <p align="center">
   <img src="docs/overview-animated.svg" width="100%"
-       alt="One cycle: requests go to the home Region; when home cannot add capacity the controller starts a standby in another Region, the router sends part of the traffic there, and when home recovers the traffic returns and the standby is released">
+       alt="One cycle in six steps: home runs out of compute capacity and cannot scale out; the controller (EventBridge, Lambda) pre-warms or creates a standby in the overflow Region; it writes routing weights to a DynamoDB global table; the router library in your application sends part of the traffic there; while demand stays high the controller grows the standby and shifts more traffic; when home recovers, traffic drains back and the standby is released">
 </p>
 
-<p align="center"><sub>In detail: <a href="#what-it-does">the architecture overview</a> below, and the full diagrams
-(state machine, tested scenarios, high availability, networking) in <a href="docs/how-it-works.md">How it works</a>.</sub></p>
+<p align="center"><sub>Static version: <a href="docs/overview.png">overview diagram</a>. Full diagrams (state machine,
+tested scenarios, high availability, networking): <a href="docs/how-it-works.md">How it works</a>.</sub></p>
 
 ## The problem
 
@@ -51,8 +51,6 @@ This sample covers that gap. Standbys in other Regions can sit at zero, or not e
 started or created only while home is short of capacity.
 
 ## What it does
-
-<img src="docs/overview.png" alt="Overview: a controller (EventBridge, Lambda, DynamoDB global table) watches the home Region, starts or creates a standby in an overflow Region, and writes weights that the router library in your application uses to split requests between the two Regions" width="860">
 
 The controller (AWS Lambda, run every minute) watches each workload and:
 
