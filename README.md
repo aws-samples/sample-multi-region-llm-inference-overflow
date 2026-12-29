@@ -1,4 +1,18 @@
-# Capacity-aware multi-Region overflow for LLM inference on Amazon SageMaker AI, Amazon SageMaker HyperPod and Amazon EKS
+<h1 align="center">Capacity-aware multi-Region overflow for LLM inference</h1>
+
+<p align="center">
+  <b>on Amazon SageMaker AI, Amazon SageMaker HyperPod and Amazon EKS</b><br>
+  When the home Region cannot add GPU capacity, serve the overflow from another Region, then hand it back.
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="License: MIT-0" src="https://img.shields.io/badge/license-MIT--0-blue"></a>
+  <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-3776AB">
+  <img alt="Platforms: SageMaker AI, SageMaker HyperPod, Amazon EKS" src="https://img.shields.io/badge/platforms-SageMaker%20AI%20%7C%20HyperPod%20%7C%20EKS-01A88D">
+  <img alt="Router clients: Python, TypeScript, Java" src="https://img.shields.io/badge/router-Python%20%7C%20TypeScript%20%7C%20Java-555">
+  <img alt="Infrastructure: AWS CDK" src="https://img.shields.io/badge/infra-AWS%20CDK-FF9900">
+  <img alt="Status: sample, tested in sandbox accounts" src="https://img.shields.io/badge/status-sample%2C%20sandbox--tested-yellow">
+</p>
 
 When a GPU instance family runs short in an AWS Region, LLM inference in that Region cannot scale
 out. Requests queue, then fail, while other Regions may still have capacity. This sample adds
@@ -12,9 +26,13 @@ Service (Amazon EKS)** clusters, and one workload can mix them.
 > teams to meet your organizational security, regulatory and compliance requirements before
 > deployment.
 
-<img src="docs/overview.png" alt="Overview: a controller (EventBridge, Lambda, DynamoDB global table) watches the home Region, starts or creates a standby in an overflow Region, and writes weights that the router library in your application uses to split requests between the two Regions" width="860">
+<p align="center">
+  <img src="docs/overview-animated.svg" width="100%"
+       alt="One cycle: requests go to the home Region; when home cannot add capacity the controller starts a standby in another Region, the router sends part of the traffic there, and when home recovers the traffic returns and the standby is released">
+</p>
 
-The full diagrams (state machine, tested scenarios, high availability, networking) are in [How it works](docs/how-it-works.md).
+<p align="center"><sub>In detail: <a href="#what-it-does">the architecture overview</a> below, and the full diagrams
+(state machine, tested scenarios, high availability, networking) in <a href="docs/how-it-works.md">How it works</a>.</sub></p>
 
 ## The problem
 
@@ -33,6 +51,8 @@ This sample covers that gap. Standbys in other Regions can sit at zero, or not e
 started or created only while home is short of capacity.
 
 ## What it does
+
+<img src="docs/overview.png" alt="Overview: a controller (EventBridge, Lambda, DynamoDB global table) watches the home Region, starts or creates a standby in an overflow Region, and writes weights that the router library in your application uses to split requests between the two Regions" width="860">
 
 The controller (AWS Lambda, run every minute) watches each workload and:
 
@@ -54,6 +74,41 @@ traffic away from a Region that fails. It adds no network hop
 each with its own Regions and settings. Each workload lists the Regions its requests may go to, and
 the controller refuses a config that names any other. A read-only **operations dashboard** shows what it sees
 and decides ([docs/ui.md](docs/ui.md)).
+
+Your application calls the router instead of `invoke_endpoint` or the cluster URL. The call is the
+same on every platform:
+
+```python
+from xr_overflow.router import Router
+
+router = Router("chat", table_name="xr-overflow-state", table_region="us-east-1", max_in_flight=8)
+res = router.invoke(payload_bytes, content_type="application/json")
+print(res.region, res.retried, res.reason)   # log the serving Region with every request
+```
+
+Streaming, cross-account callers, options and IAM: [docs/router.md](docs/router.md).
+
+<details>
+<summary><b>Terms used in this sample</b></summary>
+
+| Term | Meaning |
+|---|---|
+| **Workload** | One model served from a home Region plus its standbys; one `[[workloads]]` entry in `config.toml`. Workloads are independent. |
+| **Home** | The Region and endpoint, or cluster Deployment, that normally serve all traffic. You create it and its autoscaling; the controller only reads it. |
+| **Standby** (fallback) | Capacity in another allowed Region that can take traffic: **warm** (always running), **cold** (at zero until pre-warmed) or **on-demand** (created when needed). Listed in order of preference. |
+| **Overflow** | The standby Region currently receiving traffic. With growth, a spill can use several. |
+| **Hunt** | Bringing up standbys, several at once, until one serves. |
+| **Spill** | Sending a share of traffic to the overflow. |
+| **Drain, release** | Moving traffic back home, then giving the overflow capacity back. |
+| **Routing item** | The DynamoDB item, one per workload, where the controller publishes the phase, the weights per Region and the Regions that serve. |
+| **Router** | The client library in your application that reads the routing item and picks a Region for every request. |
+| **Copy** | One unit of serving capacity: an instance or inference-component copy on SageMaker AI, a ready replica on HyperPod and EKS. |
+
+**Naming.** `xr` stands for **cross-Region**: the Python package `xr_overflow`, the DynamoDB table
+`xr-overflow-state`, the `XrOverflow` metric namespace, the `xr:` tag keys and the `XR_*`
+environment variables all belong to this sample.
+
+</details>
 
 > **Your application needs a code change.** Traffic only overflows for callers that send requests
 > through the router library. Code that calls `sagemaker-runtime.invoke_endpoint`, or an EKS URL,
@@ -77,14 +132,34 @@ capacity differs.
 | How the router calls it | `InvokeEndpoint` (and the streaming variant), IAM | HTTPS to the cluster's entry point (VPC Lattice with IAM, ALB with mTLS, or API Gateway) | same as HyperPod |
 | Details | [docs/configuration.md](docs/configuration.md) | [docs/eks.md](docs/eks.md) | [docs/eks.md](docs/eks.md) |
 
+**Tested** in sandbox accounts against real endpoints and clusters, in 31 rounds: timings, the
+issues found and the fixes are in [docs/test-report.md](docs/test-report.md).
+
+## When to use it
+
+Several AWS options address "the home Region cannot serve all my traffic". They solve different
+parts of it and can be combined.
+
+| Need | Capacity reservation in home | Managed cross-Region routing (SageMaker AI Inference Router, HyperPod Global Inference Gateway) | This sample |
+|---|---|---|---|
+| Capacity that must always be there | **yes**: reserved in advance, billed while reserved | no | no: another Region is a second chance at capacity, not an assurance |
+| Home returns errors or times out | no | **yes**: moves traffic by the destinations' health | yes: the router's circuit breaker and outlier detection, and the controller's `[workloads.health]` |
+| Move traffic before home fails (saturation, planned spill) | no | no | **yes**: weights, `spill_at`, ramp |
+| Standby not running yet (cold, on-demand, zero replicas) | – | not a candidate until something starts it | **yes**: pre-warms, creates and grows it |
+| Idle cost in the other Region | – | a standby that already serves | none for on-demand standbys, and for cold ones scaled to zero instances or nodes |
+| Platforms | – | Inference Router: SageMaker AI endpoints; Gateway: HyperPod clusters | SageMaker AI, HyperPod and EKS, mixed in one workload |
+| Caller change | none | the managed runtime call or the gateway's endpoint | this sample's router library |
+
+**It is not the right tool** if the model must stay in a single Region, or if you need extra
+capacity within seconds. In our tests a standby started from zero served after 7–20 minutes on
+SageMaker AI, about 6 minutes on EKS and 9.5 minutes on HyperPod
+([docs/test-report.md](docs/test-report.md)). Keep a warm standby if you cannot wait.
+
 **With the managed routing services.** You can keep this sample's controller for capacity and send
 requests through SageMaker AI cross-Region inference routing or the HyperPod Global Inference Gateway
 instead of the sample's router; the controller's pre-warm is then what makes a standby eligible
 ([docs/inference-router.md](docs/inference-router.md), [docs/eks.md](docs/eks.md)). When the managed
 router's features fit your workload, start with it.
-
-**Tested** in sandbox accounts against real endpoints and clusters, in 31 rounds: timings, the
-issues found and the fixes are in [docs/test-report.md](docs/test-report.md).
 
 ## Get started: set up, test, then go to production
 
@@ -117,6 +192,19 @@ plan and drill work on all three ([docs/eks.md](docs/eks.md#tooling)).
 - **Game day:** in the non-production account, force a stall (for example, cap the home's managed instance scaling, or its NodePool, at its current count and ask for one more copy) and watch a full spill and close.
 
 For a production layout (a dedicated inference account, tag-scoped permissions, guardrails, and the stages from sandbox to live), see [docs/path-to-production.md](docs/path-to-production.md).
+
+## Limitations
+
+- **A second Region is a second chance at capacity, not an assurance.** GPU shortages are often
+  correlated across Regions; for capacity that must be there at all times, reserve it in home.
+- **Cold and on-demand standbys take minutes** to serve; requests in that window still depend on home.
+- **Your application needs the router.** Callers that keep calling the endpoint or cluster directly
+  do not overflow.
+- **`per_copy_capacity` must be right** for the saturation signal, growth and the overflow share.
+- **SageMaker AI endpoints must be in the controller's account**; EKS and HyperPod clusters can be
+  in another account. Clusters are not created on demand.
+
+All of them, with the reasons: [docs/limitations.md](docs/limitations.md).
 
 ## Documentation
 
