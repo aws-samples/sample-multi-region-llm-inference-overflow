@@ -40,7 +40,7 @@ from profiles import PROFILES  # noqa: E402
 
 CONFIG = "config.demo.toml"
 HOME_REGIONS = ["us-east-1"] + DEFAULT_REGIONS  # every Region the demo supports; `down` scans all of them
-DEFAULT_CDK = ["npx", "-y", "aws-cdk@latest"]  # the CLI must be at least as new as the aws-cdk-lib in use, which is not capped
+DEFAULT_CDK = ["npx", "-y", "aws-cdk@2.1153.0"]  # tested with aws-cdk-lib 2.280; a newer aws-cdk-lib may need a newer CLI
 
 
 def cdk_command() -> list[str]:

@@ -80,13 +80,13 @@ need it.
 ## Prerequisites
 
 - Python 3.11+ with `pip install -r infra/requirements.txt`.
-- Node.js. The CDK CLI runs through `npx aws-cdk@latest`, because the CLI must be at least as new
-  as the `aws-cdk-lib` that `pip` installs; set `XR_DEMO_CDK` to use your own CDK CLI command instead
-  (a globally installed CLI may be too old).
+- Node.js. The CDK CLI runs through `npx aws-cdk@2.1153.0`, tested with aws-cdk-lib 2.280. If `up`
+  fails with "Cloud assembly schema version mismatch", a newer `aws-cdk-lib` needs a newer CLI: set
+  `XR_DEMO_CDK` to your own CDK CLI command (for example `npx -y aws-cdk@latest`).
 - The CDK bootstrapped in each Region the demo uses: the home Region and, for the default on-demand
   standby, the next one in the list (us-west-2 when home is us-east-1). Run it from the repository
   root, not from `demo/`:
 
-      npx -y aws-cdk@latest bootstrap aws://<account>/us-east-1 aws://<account>/us-west-2 --profile <your-profile>
+      npx -y aws-cdk@2.1153.0 bootstrap aws://<account>/us-east-1 aws://<account>/us-west-2 --profile <your-profile>
 
 - SageMaker endpoint quota for the instance type in each Region.

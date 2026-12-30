@@ -396,7 +396,7 @@ class Cli(unittest.TestCase):
             self.assertEqual(demo_cli.cdk_command(), ["my", "cdk", "a b"])
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("XR_DEMO_CDK", None)
-            self.assertEqual(demo_cli.cdk_command(), ["npx", "-y", "aws-cdk@latest"])
+            self.assertEqual(demo_cli.cdk_command(), ["npx", "-y", "aws-cdk@2.1153.0"])
 
     def test_main_dispatch(self):
         for cmd in ("run", "status", "down"):
