@@ -28,7 +28,7 @@ Service (Amazon EKS)** clusters, and one workload can mix them.
 
 <p align="center">
   <img src="docs/overview-animated.svg" width="100%"
-       alt="One cycle in six steps: home runs out of compute capacity and cannot scale out; the controller (EventBridge, Lambda) pre-warms or creates a standby in the overflow Region; it writes routing weights to a DynamoDB global table; the router library in your application sends part of the traffic there; while demand stays high the controller grows the standby and shifts more traffic; when home recovers, traffic drains back and the standby is released">
+       alt="One cycle in five steps: home runs out of compute capacity and cannot scale out; the controller (EventBridge, Lambda) pre-warms or creates a standby in the overflow Region; the controller writes routing weights to a DynamoDB global table; the router library in your application sends part of the traffic there; when home recovers, traffic drains back and the standby is released">
 </p>
 
 <p align="center"><sub>Static version: <a href="docs/overview.png">overview diagram</a>. Full diagrams (state machine,
@@ -52,7 +52,8 @@ started or created only while home is short of capacity.
 
 ## What it does
 
-The controller (AWS Lambda, run every minute) watches each workload and:
+Each workload goes through the same cycle, the five steps of the animation above. The controller
+(AWS Lambda, run every minute) runs steps 1–3 and 5; the router in your application runs step 4:
 
 1. **detects** that the home Region cannot add capacity: scale-out stalled, a failed scaling
    activity or pending pod for insufficient capacity, a quota limit, home unhealthy or down,
@@ -61,17 +62,20 @@ The controller (AWS Lambda, run every minute) watches each workload and:
    creating one on demand, and keeps the first one that serves;
 3. **publishes routing weights** in an Amazon DynamoDB global table, which send a share of traffic
    to that Region (by fixed steps, or following demand against capacity);
-4. optionally **grows** its overflow standbys and **adds more overflow Regions** while demand is
-   above what home and overflow can serve, then removes them newest first;
+4. **spills**: a **router library** (Python, TypeScript, Java) inside your application reads the
+   weights, sends each request to a Region, retries overloaded requests once in another Region, and
+   moves traffic away from a Region that fails. It adds no network hop
+   ([docs/latency.md](docs/latency.md)). Optionally, while demand stays above what home and
+   overflow can serve, the controller also **grows** the overflow: it adds capacity to the overflow
+   standby and **adds more overflow Regions**, splits the overflow share across them by capacity,
+   and removes them newest first as demand falls
+   ([details](docs/configuration.md#several-overflow-regions-and-growth));
 5. **drains and releases** the overflow capacity once home is healthy again.
 
-A **router library** (Python, TypeScript, Java) runs inside your application. It reads the weights,
-sends each request to a Region, retries overloaded requests once in another Region, and moves
-traffic away from a Region that fails. It adds no network hop
-([docs/latency.md](docs/latency.md)). One controller handles any number of independent workloads,
-each with its own Regions and settings. Each workload lists the Regions its requests may go to, and
-the controller refuses a config that names any other. A read-only **operations dashboard** shows what it sees
-and decides ([docs/ui.md](docs/ui.md)).
+One controller handles any number of independent workloads, each with its own Regions and settings.
+Each workload lists the Regions its requests may go to, and the controller refuses a config that
+names any other. A read-only **operations dashboard** shows what it sees and decides
+([docs/ui.md](docs/ui.md)).
 
 Your application calls the router instead of `invoke_endpoint` or the cluster URL. The call is the
 same on every platform:
