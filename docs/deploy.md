@@ -48,7 +48,8 @@ cdk deploy -c replica_regions=us-east-1   # dry run by default; add the Regions 
 
 The stack deploys to the account and Region of your AWS profile. Context options: `config`
 (path relative to the repository root, default `config.toml`), `dry_run` (default `true`),
-`replica_regions`, `table_name`, `skip_validation`, and for the dashboard `dashboard` (default
+`replica_regions`, `table_name`, `skip_validation`, `stack_id` (default `XrOverflow`) and
+`table_removal` (`retain`, the default, or `destroy`, which the [demo](../demo/README.md) uses), and for the dashboard `dashboard` (default
 `false`), `dashboard_mfa` (`required`, `optional` or `off`; default `required`),
 `dashboard_domain_prefix` and `dashboard_router_metrics_region`, and for production
 `scoped_scaling`, `dashboard_waf`, `dashboard_allowed_cidrs`, `dashboard_access_logs`,

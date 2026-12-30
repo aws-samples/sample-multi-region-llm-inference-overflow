@@ -1,4 +1,4 @@
-# Sandbox test report: 31 rounds of tests on real endpoints
+# Sandbox test report: 32 rounds of tests on real endpoints
 
 **Date:** 13–24 November 2026, 15 rounds. Round 1 (sections 1–4): on-demand fallbacks, the
 trigger metric and cold start timings. Rounds 2–15 (after section 4): quota, home down, unobservable
@@ -79,6 +79,9 @@ second account for callers.
   Round 30 measured a cold GPU node phase by phase: on `g7.2xlarge` the image and weights sit on the
   instance store (round 29's volume advice does not apply, fix 60), and most of the start was vLLM
   compiling kernels; restoring a 20 MB compile cache took the pod from 281 s to 145 s.
+  Round 32 ran the demo quickstart (`demo/demo.py`) end to end twice: the first run's overload
+  collapsed both endpoints and a pending scale-out kept the spill open (fixes 61–64); the second ran
+  466 requests with 0 errors through the full cycle. It also left five open points outside the demo.
 
 ## Setup
 
@@ -1415,6 +1418,49 @@ The vLLM image's uid 1000 is the `ubuntu` user, which is in the `sudo` group; wi
 `allowPrivilegeEscalation: false` it cannot gain privileges. The fault-injection image was not rerun
 (sandbox only; it only reads its mode file). Round 31 ran one cluster for about 45 minutes with two
 `g7.2xlarge` for 10 minutes.
+
+## Round 32: the demo quickstart end to end (3 December)
+
+Two runs of `python demo/demo.py up`, `run` and `down` with the defaults: CPU profile (Qwen2.5-0.5B on
+the Hugging Face PyTorch CPU container, `ml.m5.2xlarge`), home us-east-1, one on-demand standby in
+us-west-2 that the controller creates, live controller with its own table, one account. Run 1 used
+the first version of the demo; the fixes below went in between the runs. This round ran on the code of 3 December, before the EKS
+provider (round 17); the demo creates SageMaker AI endpoints only, and its unit and synth tests pass on
+the current code.
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| `up` | 9 min (workload stack 377 s, controller 110 s) | 8 min (331 s, 139 s) |
+| Load | 0.25x, then 3x one copy's capacity, then 0.25x | 0.25x, 0.5x, 0.8x, 1.2x, 1.5x, then 0.25x |
+| Hunt starts | 213 s, after home saturated | 293 s, during the 0.5x step (pre-warm) |
+| Spill (overflow serving) | 455 s | 536 s, during the 0.8x step |
+| Requests, errors | overload: 798 requests, 703 errors, 62 served by the overflow | 466 requests, 0 errors, 154 served by the overflow (112 at the peak) |
+| Drain, close | only after home's copy count was set to 1 by hand (2427 s, 2549 s) | 1193 s, 1375 s, without intervention |
+| `down` | exit 0 in 5 min; two SageMaker log groups left | exit 0 in 5 min; nothing left in the four demo Regions |
+
+Median latency at light load was about 11 s per request (10.5–11 s, against 8.9 s measured in the
+capacity spike), up to about 17 s at the peak of run 2.
+
+| # | Issue | Effect without the fix | Fix | Test |
+|---|---|---|---|---|
+| 61 | The demo's overload was 3x one copy's capacity, but the demo allows home plus one overflow instance | Both copies saturated, requests hit the 60 s invocation timeout, and the containers kept working through requests whose callers had given up: errors on both endpoints for minutes after the load dropped | A staircase to a 1.5x peak, timed from its own start | `test_schedule_ramps_in_steps_to_a_peak_two_copies_can_serve`, `test_peak_fits_home_plus_one_overflow`, `StepFinished` |
+| 62 | The demo's home component autoscaled to 2 copies, which cannot fit on its one instance | The scale-out stayed pending; the controller read home as stalled (`desired > current`) although utilization was below `close_at`, so the spill never closed | Home fixed at one copy, no scaling policy | `test_home_is_fixed_at_one_copy_without_policy` |
+| 63 | `down` did not delete the log groups SageMaker creates for endpoints and components | `/aws/sagemaker/Endpoints/xr-demo-*` and `/aws/sagemaker/InferenceComponents/xr-demo-*` stayed | `down` deletes them by name | `DownLogGroups` |
+| 64 | Stack and table names did not say what they are | `XrOverflow-demo` and `XrOverflowDemo-<region>` were hard to tell apart in the console | `XrOverflow-demo-controller`, `XrOverflow-demo-workload-<region>`, table `xr-overflow-demo-routing-state` | `test_constants` |
+
+Open, outside the demo (found in run 1, still open on the current code):
+- When every Region is at `max_in_flight`, the router still sends the excess to home
+  (`Router._pick`, second pass without the cap). Under sustained overload that keeps home in
+  timeouts instead of shedding; once the overflow is also at its cap, all excess goes home.
+- A home scale-out that can never be placed pins the spill open: `home_stalled` includes
+  `desired > current` even when the saturation signal says demand fits home.
+- A container without a queue limit keeps processing requests whose callers timed out, so new
+  requests wait behind them after the load drops.
+- When the controller deletes an on-demand endpoint it leaves that endpoint's config and model.
+- The routing-state table keeps only the current item (no history for troubleshooting), and
+  `updated_at` is epoch seconds.
+
+Round 32 used about 4 instance-hours of `ml.m5.2xlarge`.
 
 ## Reproducing
 

@@ -108,7 +108,9 @@ All read-only in AWS unless marked. Run from the repository root with `PYTHONPAT
 | `config` | `config.toml` | config file, relative to the repository root |
 | `dry_run` | `true` | `false` = live: the controller may pre-warm, create, grow and delete |
 | `replica_regions` | none | table replicas where routers run |
+| `stack_id` | `XrOverflow` | controller stack id (the demo uses `XrOverflow-demo-controller`) |
 | `table_name` | `xr-overflow-state` | state table |
+| `table_removal` | `retain` | `destroy` deletes the table with the stack and turns off its deletion protection (the demo); `retain` keeps it |
 | `schedule_enabled` | `true` | `false` deploys the controller with its schedule off (standby) |
 | `existing_table` | `false` | `true` references the table replica instead of creating the table (standby) |
 | `skip_validation` | `false` | skip the account checks at synth |
