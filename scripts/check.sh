@@ -21,6 +21,7 @@ step() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 
 step "1/5 unit tests"
 "$PY" -m unittest discover -s tests
+"$PY" -m unittest discover -s demo/tests -p 'test_demo.py'
 if command -v npm >/dev/null; then
   (cd clients/typescript && npm install --no-audit --no-fund --silent && npm test --silent)
 else
@@ -35,6 +36,7 @@ fi
 step "2/5 CDK synth tests"
 if "$PY" -c "import aws_cdk" 2>/dev/null; then
   (cd infra && "$PY" -m unittest test_stack test_caller_network test_caller_eks test_controller_network)
+  "$PY" -m unittest discover -s demo/tests -p 'test_stack.py'
 else
   echo "skipped: aws-cdk-lib not installed (pip install -r infra/requirements.txt)"
 fi

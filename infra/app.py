@@ -7,6 +7,8 @@ Context values (pass with -c key=value):
     config            controller config file, relative to the repository root (default: config.toml)
     dry_run           "true" (default) logs capacity changes instead of applying them
     replica_regions   comma-separated Regions where routers run; the state table is replicated there
+    stack_id          controller stack id (default XrOverflow); the demo uses XrOverflow-demo-controller
+    table_removal     "destroy" deletes the table with the stack (demo); default "retain"
     table_name        DynamoDB table name (default: xr-overflow-state)
     schedule_enabled  "false" deploys the controller with its EventBridge rule disabled (a standby
                       controller in a second Region; enable the rule to take over). Default "true"
@@ -101,10 +103,17 @@ def _cidrs(raw: str) -> tuple[str, ...]:
     return tuple(out)
 
 
+def _table_removal(raw: str) -> str:
+    value = raw.strip().lower()
+    if value not in ("retain", "destroy"):
+        sys.exit(f"-c table_removal: '{raw}' is not retain or destroy")
+    return value
+
+
 # controller_endpoints_only=true (first step of a private controller): define only XrOverflowCtlNet-*,
 # so the controller stack can never be deployed without its VPC by mistake.
 None if endpoints_only else XrOverflowStack(
-    app, "XrOverflow",
+    app, ctx("stack_id") or "XrOverflow",
     config=config,
     config_path=config_path,
     dry_run=str(ctx("dry_run") or "true").lower() != "false",
@@ -112,6 +121,7 @@ None if endpoints_only else XrOverflowStack(
     table_name=ctx("table_name") or "xr-overflow-state",
     schedule_enabled=str(ctx("schedule_enabled") or "true").lower() != "false",
     existing_table=str(ctx("existing_table") or "false").lower() == "true",
+    table_removal=_table_removal(str(ctx("table_removal") or "retain")),
     dashboard=str(ctx("dashboard") or "false").lower() == "true",
     dashboard_domain_prefix=ctx("dashboard_domain_prefix"),
     dashboard_mfa=str(ctx("dashboard_mfa") or "required").lower(),
