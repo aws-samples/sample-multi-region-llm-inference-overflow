@@ -1,4 +1,4 @@
-aws-cdk-lib>=2.200,<3   # Cognito feature plans
+aws-cdk-lib>=2.280,<3   # Cognito feature plans; 2.280 is the oldest tested with the demo (Instance Pools)
 constructs>=10,<11
 boto3>=1.43,<2   # config validation before synth (quotas, images, model files, role)
 PyYAML>=6.0.2        # YAML manifests (k8s/*.yaml) for EKS endpoints and tooling

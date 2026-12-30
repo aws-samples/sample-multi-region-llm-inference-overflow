@@ -40,6 +40,7 @@ class XrOverflowStack(Stack):
                  dashboard_router_metrics_region: str | None = None, scoped_scaling: bool = False,
                  dashboard_options: dict | None = None, private_controller_urls: dict | None = None,
                  schedule_enabled: bool = True, existing_table: bool = False,
+                 table_removal: str = "retain",
                  **kwargs) -> None:
         super().__init__(scope, construct_id, **kwargs)
 
@@ -56,8 +57,8 @@ class XrOverflowStack(Stack):
                 replicas=[ddb.ReplicaTableProps(region=r) for r in replica_regions if r != self.region],
                 point_in_time_recovery_specification=ddb.PointInTimeRecoverySpecification(
                     point_in_time_recovery_enabled=True),
-                deletion_protection=True,
-                removal_policy=RemovalPolicy.RETAIN,
+                deletion_protection=table_removal != "destroy",
+                removal_policy=RemovalPolicy.DESTROY if table_removal == "destroy" else RemovalPolicy.RETAIN,
             )
             for net in config.caller_networks:
                 # Routers in a caller network read the table in their own Region: CDK cannot express

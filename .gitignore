@@ -12,3 +12,4 @@ clients/java/target/
 infra/eks/serving/cdk.context.json
 k8s-fi-blueprint.yaml
 k8s-vllm-blueprint.yaml
+config.demo.toml

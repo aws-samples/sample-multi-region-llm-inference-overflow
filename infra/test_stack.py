@@ -7,8 +7,10 @@ Run from infra/:  python -m unittest test_stack -v
 
 import atexit
 import json
+import os
 import re
 import shutil
+import subprocess
 import tempfile
 import sys
 import unittest
@@ -436,6 +438,33 @@ class StackTests(unittest.TestCase):
         self.assertFalse(list((staged / "xr_overflow").rglob("*.pyc")))
         for tool in ("ui.py", "ui_static", "capacity.py", "onboard.py"):  # operator tools, not the controller
             self.assertFalse((staged / "xr_overflow" / tool).exists(), tool)
+
+
+class TableRemoval(unittest.TestCase):
+    def test_default_retains_the_table(self):
+        tables = synth().find_resources("AWS::DynamoDB::GlobalTable")
+        self.assertEqual(len(tables), 1)
+        for r in tables.values():
+            self.assertEqual(r["DeletionPolicy"], "Retain")
+            for replica in r["Properties"]["Replicas"]:
+                self.assertTrue(replica["DeletionProtectionEnabled"])
+
+    def test_destroy_for_demo(self):
+        tables = synth(table_removal="destroy").find_resources("AWS::DynamoDB::GlobalTable")
+        self.assertEqual(len(tables), 1)
+        for r in tables.values():
+            self.assertEqual(r["DeletionPolicy"], "Delete")
+            # main (0d3fcae) turned deletion protection on; a demo table must be deletable with the stack
+            for replica in r["Properties"]["Replicas"]:
+                self.assertFalse(replica.get("DeletionProtectionEnabled", False))
+
+    def test_app_rejects_an_unknown_value(self):
+        env = dict(os.environ, CDK_OUTDIR=tempfile.mkdtemp(), CDK_CONTEXT_JSON=json.dumps(
+            {"table_removal": "bogus", "config": "config.example.toml", "skip_validation": "true"}))
+        r = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "app.py")], env=env,
+                           capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("table_removal", r.stderr)
 
 
 if __name__ == "__main__":
